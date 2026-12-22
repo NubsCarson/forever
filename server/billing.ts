@@ -5,6 +5,8 @@ import type {
   BillingUsageResponse,
   CreditPackId,
   ExtraCreditPack,
+  ExtraCreditsDebitResult,
+  MonthlySubscriberPoolSummary,
   PlanId,
   StewardAuditEntry,
   StripeWebhookResponse,
@@ -29,6 +31,13 @@ import { SOL_PER_MIB } from "./relayer.js";
 export const LAMPORTS_PER_EXTRA_CENT = 30_000; // $5 (500 cents) -> 15,000,000 lamports (<= 65% of net)
 export const OVERAGE_CENTS_PER_SAVE = 5; // $0.05 per overage save
 export const OVERAGE_CENTS_PER_MB = 50; // $0.50 per overage MB
+export const PLATFORM_NET_REVENUE_RATIO = 0.7; // After 30% platform/store fee
+export const CREATOR_POOL_SHARE_RATIO = 0.25; // 25% of prepaid monthly net revenue
+export const LOCAL_DRY_RUN_BASELINE_COHORT_SUBSCRIBERS = 48;
+export const LOCAL_DRY_RUN_BASELINE_NET_REVENUE_CENTS =
+  30 * Math.floor(499 * PLATFORM_NET_REVENUE_RATIO) +
+  14 * Math.floor(999 * PLATFORM_NET_REVENUE_RATIO) +
+  4 * Math.floor(1999 * PLATFORM_NET_REVENUE_RATIO); // 25,852 cents ($258.52 net -> $64.63 pool)
 
 export const SUBSCRIPTION_REQUIRED_MESSAGE =
   "Active monthly pass required. Subscribe with Apple Pay to start saving permanently.";
@@ -313,9 +322,11 @@ export class BillingEngine {
   private readonly states = new Map<string, UserBillingState>();
   private readonly processedStripeEvents = new Map<string, ProcessedStripeEventRecord>();
   private readonly steward: StewardPolicyEngine;
+  private readonly mode: string;
 
-  constructor(steward: StewardPolicyEngine) {
+  constructor(steward: StewardPolicyEngine, options?: { mode?: string }) {
     this.steward = steward;
+    this.mode = (options?.mode || "local-dry-run").trim() || "local-dry-run";
   }
 
   public getPlansResponse() {
@@ -553,6 +564,116 @@ export class BillingEngine {
     const state = this.states.get(userId)!;
     state.autoUseExtraCredits = Boolean(enabled);
     return this.getUsage(userId);
+  }
+
+  public isActiveSubscriber(userId: string): boolean {
+    const state = this.states.get(userId);
+    return Boolean(state && state.subscriptionStatus === "active" && state.planId !== null);
+  }
+
+  public getExtraCreditsCents(userId: string): number {
+    const state = this.states.get(userId);
+    if (!state) return 0;
+    return Math.max(0, Math.round(state.extraCreditsCents));
+  }
+
+  public debitExtraCredits(
+    userId: string,
+    amountCents: number,
+    reason: string,
+  ): ExtraCreditsDebitResult {
+    const availableCents = this.getExtraCreditsCents(userId);
+    if (!Number.isFinite(amountCents) || amountCents <= 0 || !Number.isInteger(amountCents)) {
+      const requiredCents = Number.isFinite(amountCents) ? Math.max(0, Math.round(amountCents)) : 0;
+      return {
+        ok: false,
+        statusCode: 402,
+        error: "Extra Usage debit amount must be a positive whole number of cents.",
+        requiredCents,
+        availableCents,
+      };
+    }
+
+    if (availableCents < amountCents) {
+      return {
+        ok: false,
+        statusCode: 402,
+        error: `Insufficient Extra Usage balance (${formatUsdCents(availableCents)} available, ${formatUsdCents(amountCents)} required). Top up Extra Usage to continue.`,
+        requiredCents: amountCents,
+        availableCents,
+      };
+    }
+
+    if (!this.states.has(userId)) {
+      this.initializeUser(userId, null);
+    }
+    const state = this.states.get(userId)!;
+    state.extraCreditsCents = Math.max(0, state.extraCreditsCents - amountCents);
+    state.extraCreditsUsedCents += amountCents;
+    void reason;
+
+    return {
+      ok: true,
+      usage: this.getUsage(userId),
+    };
+  }
+
+  public creditExtraCredits(
+    userId: string,
+    amountCents: number,
+    reason: string,
+  ): BillingUsageResponse {
+    if (!Number.isFinite(amountCents) || amountCents <= 0) {
+      return this.getUsage(userId);
+    }
+    const creditCents = Math.floor(amountCents);
+    if (creditCents <= 0) {
+      return this.getUsage(userId);
+    }
+    if (!this.states.has(userId)) {
+      this.initializeUser(userId, null);
+    }
+    const state = this.states.get(userId)!;
+    state.extraCreditsCents += creditCents;
+
+    const extraCapLamports = creditCents * LAMPORTS_PER_EXTRA_CENT;
+    if (this.steward.getVault(userId)) {
+      const safeReason = (reason || "extra-credits-credit").trim();
+      this.steward.addExtraCreditsCap(
+        userId,
+        extraCapLamports,
+        `Extra Usage credit (${formatUsdCents(creditCents)}) for ${safeReason}; increased Steward cap by ${extraCapLamports} lamports`,
+      );
+    }
+
+    return this.getUsage(userId);
+  }
+
+  public getMonthlySubscriberPoolCents(): MonthlySubscriberPoolSummary {
+    let realActiveSubscribers = 0;
+    let realNetRevenueCents = 0;
+
+    for (const state of this.states.values()) {
+      if (state.subscriptionStatus !== "active" || !state.planId) continue;
+      const plan = PLAN_MAP.get(state.planId);
+      if (!plan) continue;
+      realActiveSubscribers += 1;
+      const grossCents = Math.round(plan.priceMonthlyUsd * 100);
+      realNetRevenueCents += Math.floor(grossCents * PLATFORM_NET_REVENUE_RATIO);
+    }
+
+    const useBaselineCohort = this.mode === "local-dry-run";
+    const activeSubscribers =
+      realActiveSubscribers + (useBaselineCohort ? LOCAL_DRY_RUN_BASELINE_COHORT_SUBSCRIBERS : 0);
+    const monthlyNetRevenueCents =
+      realNetRevenueCents + (useBaselineCohort ? LOCAL_DRY_RUN_BASELINE_NET_REVENUE_CENTS : 0);
+    const creatorPoolCents = Math.floor(monthlyNetRevenueCents * CREATOR_POOL_SHARE_RATIO);
+
+    return {
+      activeSubscribers,
+      monthlyNetRevenueCents,
+      creatorPoolCents,
+    };
   }
 
   public processApplePay(

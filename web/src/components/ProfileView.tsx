@@ -1,22 +1,30 @@
 import { useEffect, useState } from 'react'
 import {
   Calendar,
-  Check,
   ChevronLeft,
   Link2,
+  Lock,
   MapPin,
   MessageCircle,
   Settings,
 } from 'lucide-react'
-import { fetchProfile, toggleFollowProfile } from '@/lib/api'
+import {
+  claimMyEarnings,
+  fetchMyEarnings,
+  fetchProfile,
+  toggleFollowProfile,
+} from '@/lib/api'
 import type {
   AuthSessionView,
   BillingUsageResponse,
+  BoostAmountCents,
+  CreatorEarningsResponse,
   FeedPost,
   ProfileDetailResponse,
   UserProfile,
 } from '@/lib/types'
-import { PostCard } from './PostCard'
+import { formatCentsUsd, PostCard } from './PostCard'
+import { UserAvatar } from './UserAvatar'
 
 type ProfileTab = 'posts' | 'media' | 'likes'
 
@@ -33,7 +41,10 @@ interface ProfileViewProps {
   onOpenEditProfile: (profile: UserProfile) => void
   onOpenSettings: () => void
   onOpenApplePay?: (tab?: 'plans' | 'credits') => void
+  onUsageUpdated?: (usage: BillingUsageResponse) => void
+  onShowToast?: (message: string) => void
   onLike: (postId: string) => Promise<void>
+  onBoost?: (postId: string, amountCents: BoostAmountCents) => Promise<void>
   onShare: (post: FeedPost) => void
   onNeedAuth: () => void
 }
@@ -60,7 +71,10 @@ export function ProfileView({
   onOpenEditProfile,
   onOpenSettings,
   onOpenApplePay,
+  onUsageUpdated,
+  onShowToast,
   onLike,
+  onBoost,
   onShare,
   onNeedAuth,
 }: ProfileViewProps) {
@@ -70,6 +84,12 @@ export function ProfileView({
   const [activeTab, setActiveTab] = useState<ProfileTab>('posts')
   const [followBusy, setFollowBusy] = useState(false)
   const [playingPostId, setPlayingPostId] = useState<string | null>(null)
+  const [earnings, setEarnings] = useState<CreatorEarningsResponse | null>(null)
+  const [claimingEarnings, setClaimingEarnings] = useState(false)
+
+  useEffect(() => {
+    setActiveTab('posts')
+  }, [handle])
 
   useEffect(() => {
     let active = true
@@ -80,6 +100,9 @@ export function ProfileView({
       .then((res) => {
         if (!active) return
         setDetail(res)
+        if (!res.profile.isOwnProfile) {
+          setActiveTab((prev) => (prev === 'likes' ? 'posts' : prev))
+        }
       })
       .catch((err) => {
         if (!active) return
@@ -92,6 +115,41 @@ export function ProfileView({
       active = false
     }
   }, [handle, refreshKey, session?.handle])
+
+  const isOwnProfile = Boolean(detail?.profile.isOwnProfile)
+
+  useEffect(() => {
+    if (!session || !isOwnProfile) {
+      setEarnings(null)
+      return
+    }
+    let active = true
+    void fetchMyEarnings()
+      .then((summary) => {
+        if (active) setEarnings(summary)
+      })
+      .catch(() => {
+        // leave earnings empty if unavailable
+      })
+    return () => {
+      active = false
+    }
+  }, [session, isOwnProfile, refreshKey])
+
+  const handleClaimEarnings = async () => {
+    if (!earnings || earnings.claimableCents <= 0 || claimingEarnings) return
+    setClaimingEarnings(true)
+    try {
+      const res = await claimMyEarnings()
+      setEarnings(res.earnings)
+      onUsageUpdated?.(res.usage)
+      onShowToast?.(`Claimed ${formatCentsUsd(res.claimedCents)} to Extra Usage`)
+    } catch (err) {
+      onShowToast?.(err instanceof Error ? err.message : 'Unable to claim earnings right now.')
+    } finally {
+      setClaimingEarnings(false)
+    }
+  }
 
   const handleToggleFollow = async () => {
     if (!detail) return
@@ -143,13 +201,51 @@ export function ProfileView({
     })
   }
 
+  const handleBoostInProfile = async (postId: string, amountCents: BoostAmountCents) => {
+    if (!onBoost) return
+    await onBoost(postId, amountCents)
+    setDetail((prev) => {
+      if (!prev) return prev
+      const patchList = (list: FeedPost[]) =>
+        list.map((p) =>
+          p.id === postId
+            ? {
+                ...p,
+                boostsCount: p.boostsCount + 1,
+                boostedCents: p.boostedCents + amountCents,
+              }
+            : p,
+        )
+      return {
+        ...prev,
+        posts: patchList(prev.posts),
+        mediaPosts: patchList(prev.mediaPosts),
+        likedPosts: patchList(prev.likedPosts),
+      }
+    })
+  }
+
   const profile = detail?.profile ?? null
+  const effectiveTab: ProfileTab =
+    !profile?.isOwnProfile && activeTab === 'likes' ? 'posts' : activeTab
   const activePosts =
-    activeTab === 'posts'
+    effectiveTab === 'posts'
       ? detail?.posts ?? []
-      : activeTab === 'media'
+      : effectiveTab === 'media'
         ? detail?.mediaPosts ?? []
         : detail?.likedPosts ?? []
+
+  const profileTabs: readonly { id: ProfileTab; label: string; isPrivate?: boolean }[] =
+    profile?.isOwnProfile
+      ? [
+          { id: 'posts', label: 'Posts' },
+          { id: 'media', label: 'Media' },
+          { id: 'likes', label: 'Likes', isPrivate: true },
+        ]
+      : [
+          { id: 'posts', label: 'Posts' },
+          { id: 'media', label: 'Media' },
+        ]
 
   return (
     <section
@@ -199,9 +295,9 @@ export function ProfileView({
       <div className={embedded ? 'flex flex-col' : 'forever-scroller min-h-0 flex-1 overflow-y-auto pb-8'}>
         {loading && !profile ? (
           <div className="space-y-4">
-            <div className="h-24 w-full animate-pulse bg-[#121214]" />
+            <div className="relative z-0 h-24 w-full animate-pulse bg-[#121214]" />
             <div className="px-4">
-              <div className="-mt-8 size-16 animate-pulse rounded-full border-[3px] border-black bg-[#1c1c20]" />
+              <div className="relative z-10 -mt-8 size-16 animate-pulse rounded-full border-[3px] border-black bg-[#1c1c20]" />
               <div className="mt-3 h-5 w-36 animate-pulse rounded bg-[#121214]" />
               <div className="mt-2 h-4 w-full animate-pulse rounded bg-[#121214]" />
             </div>
@@ -213,9 +309,9 @@ export function ProfileView({
           </div>
         ) : (
           <>
-            {/* Compact monochrome textured banner */}
+            {/* Compact monochrome textured banner (z-0 so overlapping avatar renders cleanly above it) */}
             <div
-              className="profile-banner-texture relative h-24 w-full border-b border-white/[0.07]"
+              className="profile-banner-texture relative z-0 h-24 w-full border-b border-white/[0.07]"
               style={
                 embedded
                   ? { paddingTop: 'env(safe-area-inset-top, 0px)' }
@@ -227,7 +323,7 @@ export function ProfileView({
                   type="button"
                   onClick={onOpenSettings}
                   aria-label="Open Settings"
-                  className="absolute top-3 right-3 inline-flex size-9 items-center justify-center rounded-full border border-white/14 bg-black/70 text-white/85 backdrop-blur-md transition-colors hover:border-white/30 hover:text-white"
+                  className="absolute top-3 right-3 z-10 inline-flex size-9 items-center justify-center rounded-full border border-white/14 bg-black/70 text-white/85 backdrop-blur-md transition-colors hover:border-white/30 hover:text-white"
                 >
                   <Settings className="size-[17px]" aria-hidden="true" />
                 </button>
@@ -235,13 +331,15 @@ export function ProfileView({
             </div>
 
             <div className="px-4 pb-3.5">
-              {/* Overlapping 64px circular avatar + right-aligned action buttons */}
+              {/* Overlapping 64px circular avatar (z-10, zero top clipping) + right-aligned actions */}
               <div className="flex items-start justify-between gap-2">
-                <div
-                  aria-hidden="true"
-                  className="-mt-8 flex size-16 shrink-0 items-center justify-center rounded-full border-[3px] border-black bg-[#161618] text-[22px] font-bold text-white ring-1 ring-white/14"
-                >
-                  {profile.displayName.slice(0, 1).toUpperCase()}
+                <div className="relative z-10 -mt-8 size-16 shrink-0 rounded-full border-[3px] border-black bg-black ring-1 ring-white/14">
+                  <UserAvatar
+                    src={profile.avatarUrl}
+                    name={profile.displayName}
+                    size="xl"
+                    className="size-full border-0"
+                  />
                 </div>
 
                 <div className="flex items-center gap-2 pt-2.5">
@@ -301,17 +399,11 @@ export function ProfileView({
                 </div>
               </div>
 
-              {/* Display Name + Permanent pill + @handle */}
+              {/* Display Name + @handle */}
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                 <h1 className="text-[19px] leading-tight font-bold tracking-tight text-white">
                   {profile.displayName}
                 </h1>
-                {profile.verifiedPermanent && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-white/14 bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-white/80">
-                    <Check className="size-2.5 text-emerald-400" aria-hidden="true" />
-                    <span>Permanent</span>
-                  </span>
-                )}
               </div>
               <p className="mt-0.5 text-[13px] text-[#8e8e98]">{profile.handle}</p>
 
@@ -366,22 +458,61 @@ export function ProfileView({
                   <span className="text-[#8e8e98]">Following</span>
                 </span>
               </div>
+
+              {/* Creator Earnings Card (own profile only) */}
+              {profile.isOwnProfile && session && (
+                <section
+                  aria-label="Creator earnings"
+                  className="mt-3.5 rounded-2xl border border-white/10 bg-[#0b0b0c] px-3.5 py-3"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-medium tracking-wider text-[#8e8e98] uppercase">
+                        Earnings
+                      </p>
+                      <p className="mt-0.5 text-[20px] leading-tight font-bold tracking-tight text-white tabular-nums">
+                        {formatCentsUsd(earnings?.claimableCents ?? 0)}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!earnings || earnings.claimableCents <= 0 || claimingEarnings}
+                      onClick={() => void handleClaimEarnings()}
+                      className="inline-flex min-h-[34px] shrink-0 items-center justify-center rounded-full bg-white px-4 text-[12.5px] font-semibold text-black transition-opacity hover:opacity-90 disabled:opacity-35"
+                    >
+                      {claimingEarnings ? 'Claiming...' : 'Claim'}
+                    </button>
+                  </div>
+
+                  <div className="mt-2.5 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-2 text-[11.5px] text-[#8e8e98]">
+                    <span className="truncate">
+                      Monthly pool est.{' '}
+                      <strong className="font-semibold text-white tabular-nums">
+                        {formatCentsUsd(earnings?.estimatedMonthlyPoolShareCents ?? 0)}
+                      </strong>
+                    </span>
+                    <span className="shrink-0">
+                      Boosts{' '}
+                      <strong className="font-semibold text-white tabular-nums">
+                        {formatCentsUsd(earnings?.directBoostsCents ?? 0)}
+                      </strong>
+                    </span>
+                  </div>
+                </section>
+              )}
             </div>
 
-            {/* Flush 3-tab strip: Posts | Media | Likes */}
+            {/* Flush tab strip: 3 tabs (Posts | Media | Likes with Lock) on own profile, 2 tabs on others */}
             <div
               role="tablist"
               aria-label="Profile sections"
-              className="sticky top-0 z-10 grid w-full grid-cols-3 border-y border-white/10 bg-black/90 backdrop-blur-xl"
+              className={`sticky top-0 z-10 grid w-full border-y border-white/10 bg-black/90 backdrop-blur-xl ${
+                profile.isOwnProfile ? 'grid-cols-3' : 'grid-cols-2'
+              }`}
             >
-              {(
-                [
-                  { id: 'posts', label: 'Posts' },
-                  { id: 'media', label: 'Media' },
-                  { id: 'likes', label: 'Likes' },
-                ] as const
-              ).map((tab) => {
-                const active = activeTab === tab.id
+              {profileTabs.map((tab) => {
+                const active = effectiveTab === tab.id
                 return (
                   <button
                     key={tab.id}
@@ -392,11 +523,14 @@ export function ProfileView({
                       setActiveTab(tab.id)
                       setPlayingPostId(null)
                     }}
-                    className={`relative flex h-11 items-center justify-center text-[13.5px] font-semibold transition-colors ${
+                    className={`relative flex h-11 items-center justify-center gap-1.5 text-[13.5px] font-semibold transition-colors ${
                       active ? 'text-white' : 'text-[#8e8e98] hover:text-white/80'
                     }`}
                   >
                     <span>{tab.label}</span>
+                    {tab.isPrivate && (
+                      <Lock className="size-3 opacity-70" aria-hidden="true" />
+                    )}
                     {active && (
                       <span
                         aria-hidden="true"
@@ -412,12 +546,17 @@ export function ProfileView({
             {activePosts.length === 0 ? (
               <div className="px-6 py-12 text-center">
                 <p className="text-[14px] font-semibold text-white/85">
-                  {activeTab === 'posts'
+                  {effectiveTab === 'posts'
                     ? 'No posts yet'
-                    : activeTab === 'media'
+                    : effectiveTab === 'media'
                       ? 'No media posts yet'
                       : 'No liked posts yet'}
                 </p>
+                {effectiveTab === 'likes' && (
+                  <p className="mt-1 text-[12px] text-[#8e8e98]">
+                    Your likes are private and only visible to you.
+                  </p>
+                )}
               </div>
             ) : (
               <ul role="list" className="divide-y divide-white/[0.08]">
@@ -430,6 +569,7 @@ export function ProfileView({
                       onOpenPost={onOpenPost}
                       onOpenProfile={onOpenProfile}
                       onLike={handleLikeInProfile}
+                      onBoost={onBoost ? handleBoostInProfile : undefined}
                       onShare={onShare}
                     />
                   </li>

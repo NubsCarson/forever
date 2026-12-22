@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { AppShell } from './components/AppShell'
 import { ApplePaySheet } from './components/ApplePaySheet'
+import { AuthGateScreen } from './components/AuthGateScreen'
 import { ChatTab } from './components/ChatTab'
 import { ComposeSheet } from './components/ComposeSheet'
+import { CreatePoolSheet } from './components/CreatePoolSheet'
 import { EditProfileSheet } from './components/EditProfileSheet'
-import { FeedTab } from './components/FeedTab'
-import { AppleLogoIcon, ForeverBrandMark } from './components/Icons'
-import { OnboardingDialog } from './components/OnboardingDialog'
+import { FeedTab, type FeedViewTab } from './components/FeedTab'
+import { ForeverBrandMark } from './components/Icons'
+import { formatCentsUsd } from './components/PostCard'
 import { PostThreadView } from './components/PostThreadView'
 import { ProfileView } from './components/ProfileView'
 import { SaveVaultSheet } from './components/SaveVaultSheet'
@@ -15,23 +17,30 @@ import { SettingsDialog } from './components/SettingsDialog'
 import { VaultTab } from './components/VaultTab'
 import {
   ApiError,
+  boostFeedPost,
   createFeedPost,
+  createPool,
   createSession,
   createVaultItem,
   fetchBillingPlans,
   fetchChatMessages,
   fetchChatOverview,
   fetchFeed,
+  fetchPools,
   fetchSession,
   fetchVault,
   logoutSession,
+  pledgePool,
+  refundPool,
   registerDeviceChatKey,
   sendEncryptedDm,
+  simulateExpirePool,
   submitApplePay,
   submitCreditTopUp,
   toggleFeedLike,
   updateExtraUsagePreference,
   updateMyProfile,
+  withdrawPool,
 } from './lib/api'
 import {
   decryptMessageOnDevice,
@@ -43,10 +52,13 @@ import type {
   AuthProvider,
   AuthSessionView,
   BillingUsageResponse,
+  BoostAmountCents,
   ChatContact,
   ChatConversationSummary,
   ChatMessageRecord,
+  CreatePoolInput,
   CreditPackId,
+  CrowdfundPool,
   DecryptedChatMessage,
   ExtraCreditPack,
   FeedPost,
@@ -74,11 +86,13 @@ export function App() {
   useColorScheme()
 
   const [activeTab, setActiveTab] = useState<TabId>('feed')
+  const [feedTab, setFeedTab] = useState<FeedViewTab>('for-you')
   const [desktopMode, setDesktopMode] = useState<'phone' | 'full'>('phone')
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 900px)').matches : false,
   )
 
+  const [sessionBooting, setSessionBooting] = useState(true)
   const [navStack, setNavStack] = useState<NavOverlay[]>([])
   const [scrollToTopSignal, setScrollToTopSignal] = useState(0)
   const [profileRefreshKey, setProfileRefreshKey] = useState(0)
@@ -94,6 +108,10 @@ export function App() {
   const [feedLoading, setFeedLoading] = useState(true)
   const [justSavedPost, setJustSavedPost] = useState(false)
 
+  const [pools, setPools] = useState<CrowdfundPool[]>([])
+  const [poolsLoading, setPoolsLoading] = useState(true)
+  const [createPoolOpen, setCreatePoolOpen] = useState(false)
+
   const [contacts, setContacts] = useState<ChatContact[]>([])
   const [conversations, setConversations] = useState<ChatConversationSummary[]>([])
   const [decryptedByMessageId, setDecryptedByMessageId] = useState<
@@ -106,7 +124,6 @@ export function App() {
   const [vaultLoading, setVaultLoading] = useState(false)
   const [vaultSavedLabel, setVaultSavedLabel] = useState<string | null>(null)
 
-  const [onboardingOpen, setOnboardingOpen] = useState(false)
   const [applePayOpen, setApplePayOpen] = useState(false)
   const [applePayTab, setApplePayTab] = useState<'plans' | 'credits'>('plans')
   const [composeOpen, setComposeOpen] = useState(false)
@@ -121,8 +138,8 @@ export function App() {
   const topOverlay = navStack.length > 0 ? navStack[navStack.length - 1] : null
 
   useEffect(() => {
-    document.title = TAB_DOC_TITLES[activeTab]
-  }, [activeTab])
+    document.title = session ? TAB_DOC_TITLES[activeTab] : 'Forever'
+  }, [activeTab, session])
 
   useEffect(() => {
     const mql = window.matchMedia('(min-width: 900px)')
@@ -144,7 +161,7 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null)
       toastTimerRef.current = null
-    }, 2200)
+    }, 2400)
   }, [])
 
   const pushPost = useCallback((postId: string) => {
@@ -184,10 +201,7 @@ export function App() {
 
   const openApplePay = useCallback(
     (tab: 'plans' | 'credits' = 'plans') => {
-      if (!session) {
-        setOnboardingOpen(true)
-        return
-      }
+      if (!session) return
       setApplePayTab(tab)
       setApplePayOpen(true)
     },
@@ -267,13 +281,25 @@ export function App() {
     }
   }, [])
 
+  const refreshPools = useCallback(async () => {
+    try {
+      const res = await fetchPools()
+      setPools(res.pools)
+    } catch {
+      // keep existing pools state on transient failure
+    } finally {
+      setPoolsLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     let active = true
     const boot = async () => {
-      const [sessionResult, plansResult, feedResult] = await Promise.allSettled([
+      const [sessionResult, plansResult, feedResult, poolsResult] = await Promise.allSettled([
         fetchSession(),
         fetchBillingPlans(),
         fetchFeed(),
+        fetchPools(),
       ])
 
       if (!active) return
@@ -286,6 +312,11 @@ export function App() {
         setPosts(feedResult.value.items)
       }
       setFeedLoading(false)
+
+      if (poolsResult.status === 'fulfilled') {
+        setPools(poolsResult.value.pools)
+      }
+      setPoolsLoading(false)
 
       if (
         sessionResult.status === 'fulfilled' &&
@@ -305,6 +336,8 @@ export function App() {
           setNavStack([{ kind: 'post', postId: linkedPost }])
         }
       }
+
+      setSessionBooting(false)
     }
     void boot()
     return () => {
@@ -328,7 +361,7 @@ export function App() {
     setUsage(created.billing)
     setProfileRefreshKey((k) => k + 1)
     announce(`Signed in as ${created.session.handle}`)
-    await Promise.all([refreshFeed(), loadAuthenticatedData(created.session)])
+    await Promise.all([refreshFeed(), refreshPools(), loadAuthenticatedData(created.session)])
   }
 
   const handleSignOut = async () => {
@@ -341,6 +374,14 @@ export function App() {
     setSelectedChatPeer(null)
     setVaultItems([])
     setNavStack([])
+    setActiveTab('feed')
+    setFeedTab('for-you')
+    setSettingsOpen(false)
+    setComposeOpen(false)
+    setEditProfileOpen(false)
+    setSaveVaultOpen(false)
+    setCreatePoolOpen(false)
+    setApplePayOpen(false)
     announce('Signed out')
   }
 
@@ -351,7 +392,7 @@ export function App() {
       setUsage(res.usage)
       setJustSavedPost(true)
       window.setTimeout(() => setJustSavedPost(false), 3000)
-      announce('Post saved permanently')
+      announce('Post published')
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
         setComposeOpen(false)
@@ -363,7 +404,6 @@ export function App() {
   }
 
   const handleLikePost = async (postId: string) => {
-    // Instant optimistic update for zero-latency native feel
     setPosts((prev) =>
       prev.map((post) => {
         if (post.id !== postId) return post
@@ -389,6 +429,37 @@ export function App() {
     }
   }
 
+  const handleBoostPost = useCallback(
+    async (postId: string, amountCents: BoostAmountCents) => {
+      try {
+        const res = await boostFeedPost(postId, amountCents)
+        setPosts((prev) =>
+          prev.map((post) =>
+            post.id === res.postId
+              ? {
+                  ...post,
+                  boostsCount: res.boostsCount,
+                  boostedCents: res.boostedCents,
+                }
+              : post,
+          ),
+        )
+        setUsage(res.usage)
+        showToast(`Boosted ${formatCentsUsd(res.amountCents)}`)
+        announce(`Boosted post with ${formatCentsUsd(res.amountCents)}`)
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 402) {
+          openApplePay('credits')
+          showToast('Add Extra Usage credits to boost')
+        } else {
+          showToast(err instanceof Error ? err.message : 'Unable to boost post right now.')
+        }
+        throw err
+      }
+    },
+    [announce, openApplePay, showToast],
+  )
+
   const handleSharePost = useCallback(
     (post: FeedPost) => {
       const shareUrl = `${window.location.origin}/?post=${encodeURIComponent(post.id)}`
@@ -407,7 +478,7 @@ export function App() {
       setPosts((prev) =>
         prev.map((post) => (post.id === postId ? { ...post, commentsCount } : post)),
       )
-      announce('Reply saved permanently')
+      announce('Reply posted')
     },
     [announce],
   )
@@ -417,17 +488,85 @@ export function App() {
     setSession(res.session)
     setEditingProfile(res.profile)
     setProfileRefreshKey((k) => k + 1)
-    void refreshFeed()
-    showToast('Profile saved permanently')
+    void Promise.all([refreshFeed(), refreshPools()])
+    showToast('Profile updated')
     announce('Profile updated')
+  }
+
+  const upsertPool = useCallback((updatedPool: CrowdfundPool) => {
+    setPools((prev) => {
+      const idx = prev.findIndex((p) => p.id === updatedPool.id)
+      if (idx === -1) return [updatedPool, ...prev]
+      const next = [...prev]
+      next[idx] = updatedPool
+      return next
+    })
+  }, [])
+
+  const handleCreatePool = async (input: CreatePoolInput) => {
+    const res = await createPool(input)
+    setPools((prev) => [res.pool, ...prev])
+    showToast('Pool created')
+    announce(`Pool ${res.pool.title} created`)
+  }
+
+  const handlePledgePool = async (poolId: string, amountCents: number) => {
+    try {
+      const res = await pledgePool(poolId, amountCents)
+      upsertPool(res.pool)
+      setUsage(res.usage)
+      if (res.graduated) {
+        showToast('Pool 100% funded and inscribed!')
+      } else if (res.cappedToRemaining) {
+        showToast(`Pledged ${formatCentsUsd(res.chargedCents)} (filled target)`)
+      } else {
+        showToast(`Pledged ${formatCentsUsd(res.chargedCents)}`)
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 402) {
+        openApplePay('credits')
+        showToast('Add Extra Usage credits to pledge')
+      } else {
+        showToast(err instanceof Error ? err.message : 'Unable to pledge right now.')
+      }
+    }
+  }
+
+  const handleWithdrawPool = async (poolId: string) => {
+    try {
+      const res = await withdrawPool(poolId)
+      upsertPool(res.pool)
+      setUsage(res.usage)
+      showToast(`Refunded ${formatCentsUsd(res.refundedCents)} to Extra Usage`)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to withdraw pledge right now.')
+    }
+  }
+
+  const handleRefundPool = async (poolId: string) => {
+    try {
+      const res = await refundPool(poolId)
+      upsertPool(res.pool)
+      setUsage(res.usage)
+      showToast(`Refunded ${formatCentsUsd(res.refundedCents)} to Extra Usage`)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to claim refund right now.')
+    }
+  }
+
+  const handleSimulateExpirePool = async (poolId: string) => {
+    try {
+      const res = await simulateExpirePool(poolId)
+      upsertPool(res.pool)
+      showToast('Pool expired for refund test')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to test expiry right now.')
+    }
   }
 
   const handleMessageUser = useCallback(
     async (handle: string) => {
-      if (!session) {
-        setOnboardingOpen(true)
-        return
-      }
+      if (!session) return
       const normalized = handle.startsWith('@') ? handle : `@${handle}`
       try {
         const res = await fetchChatMessages(normalized)
@@ -538,7 +677,6 @@ export function App() {
   const handleConfirmApplePay = async (planId: PlanId) => {
     if (!session) {
       setApplePayOpen(false)
-      setOnboardingOpen(true)
       throw new Error('Please sign in first to choose a Forever plan.')
     }
     const token = `ap_tok_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
@@ -565,7 +703,6 @@ export function App() {
   const handleConfirmTopUp = async (packId: CreditPackId) => {
     if (!session) {
       setApplePayOpen(false)
-      setOnboardingOpen(true)
       throw new Error('Please sign in first to add Extra Usage.')
     }
     const token = `ap_topup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
@@ -594,13 +731,24 @@ export function App() {
   const usageCaption = usage
     ? usage.isSubscribed
       ? `${usage.usagePercent}% of monthly usage`
-      : 'Subscribe to post permanently'
+      : 'Subscribe to post'
     : undefined
 
   const activeThreadInitialPost = useMemo(() => {
     if (topOverlay?.kind !== 'post') return null
     return posts.find((p) => p.id === topOverlay.postId) ?? null
   }, [posts, topOverlay])
+
+  const gateScreen = sessionBooting ? (
+    <div
+      aria-label="Loading Forever"
+      className="flex min-h-full w-full flex-1 items-center justify-center bg-black"
+    >
+      <ForeverBrandMark className="size-12 animate-pulse rounded-2xl" />
+    </div>
+  ) : !session ? (
+    <AuthGateScreen onAuthenticate={handleAuthenticate} />
+  ) : undefined
 
   const fullScreenView =
     topOverlay?.kind === 'post' ? (
@@ -612,9 +760,10 @@ export function App() {
         onBack={popNav}
         onOpenProfile={pushProfile}
         onLike={handleLikePost}
+        onBoost={handleBoostPost}
         onShare={handleSharePost}
         onCommentCreated={handleCommentCreated}
-        onNeedAuth={() => setOnboardingOpen(true)}
+        onNeedAuth={() => {}}
         onNeedSubscribe={(tab) => openApplePay(tab)}
       />
     ) : topOverlay?.kind === 'profile' ? (
@@ -622,6 +771,7 @@ export function App() {
         handle={topOverlay.handle}
         refreshKey={profileRefreshKey}
         session={session}
+        usage={usage}
         onBack={popNav}
         onOpenPost={pushPost}
         onOpenProfile={pushProfile}
@@ -631,9 +781,13 @@ export function App() {
           setEditProfileOpen(true)
         }}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenApplePay={openApplePay}
+        onUsageUpdated={setUsage}
+        onShowToast={showToast}
         onLike={handleLikePost}
+        onBoost={handleBoostPost}
         onShare={handleSharePost}
-        onNeedAuth={() => setOnboardingOpen(true)}
+        onNeedAuth={() => {}}
       />
     ) : undefined
 
@@ -653,16 +807,14 @@ export function App() {
         hideChromeOnMobile={hideChromeOnMobile}
         hasFullScreenOverlay={topOverlay !== null}
         scrollToTopSignal={scrollToTopSignal}
+        gateScreen={gateScreen}
         fullScreenView={fullScreenView}
         toastMessage={toastMessage}
         floatingAction={
-          activeTab === 'feed' ? (
+          activeTab === 'feed' && feedTab !== 'pools' ? (
             <button
               type="button"
-              onClick={() => {
-                if (!session) setOnboardingOpen(true)
-                else setComposeOpen(true)
-              }}
+              onClick={() => setComposeOpen(true)}
               aria-label="New post"
               className="inline-flex size-12 items-center justify-center rounded-full bg-white text-black shadow-[0_10px_28px_-8px_rgb(0_0_0/0.75)] transition-transform hover:opacity-90 active:scale-95"
             >
@@ -672,12 +824,6 @@ export function App() {
         }
         overlays={
           <>
-            <OnboardingDialog
-              open={onboardingOpen}
-              inline={inlineDialogs}
-              onOpenChange={setOnboardingOpen}
-              onAuthenticate={handleAuthenticate}
-            />
             <ComposeSheet
               open={composeOpen}
               inline={inlineDialogs}
@@ -686,7 +832,13 @@ export function App() {
               usageCaption={usageCaption}
               onOpenChange={setComposeOpen}
               onPublish={handlePublishPost}
-              onNeedAuth={() => setOnboardingOpen(true)}
+              onNeedAuth={() => {}}
+            />
+            <CreatePoolSheet
+              open={createPoolOpen}
+              inline={inlineDialogs}
+              onOpenChange={setCreatePoolOpen}
+              onCreatePool={handleCreatePool}
             />
             <EditProfileSheet
               open={editProfileOpen}
@@ -701,7 +853,7 @@ export function App() {
               session={session}
               onOpenChange={setSaveVaultOpen}
               onSaveItem={handleSaveVaultItem}
-              onNeedAuth={() => setOnboardingOpen(true)}
+              onNeedAuth={() => {}}
             />
             <ApplePaySheet
               open={applePayOpen}
@@ -720,7 +872,7 @@ export function App() {
               inline={inlineDialogs}
               session={session}
               onSignOut={handleSignOut}
-              onOpenOnboarding={() => setOnboardingOpen(true)}
+              onOpenOnboarding={() => {}}
               onOpenChange={setSettingsOpen}
             />
           </>
@@ -728,13 +880,23 @@ export function App() {
       >
         {activeTab === 'feed' && (
           <FeedTab
+            feedTab={feedTab}
+            onFeedTabChange={setFeedTab}
             posts={posts}
             loading={feedLoading}
+            pools={pools}
+            poolsLoading={poolsLoading}
             justSavedBanner={justSavedPost}
             onOpenPost={pushPost}
             onOpenProfile={pushProfile}
             onLike={handleLikePost}
+            onBoost={handleBoostPost}
             onShare={handleSharePost}
+            onOpenCreatePool={() => setCreatePoolOpen(true)}
+            onPledgePool={handlePledgePool}
+            onWithdrawPool={handleWithdrawPool}
+            onRefundPool={handleRefundPool}
+            onSimulateExpirePool={handleSimulateExpirePool}
           />
         )}
 
@@ -751,7 +913,7 @@ export function App() {
             onSendMessage={handleSendEncryptedMessage}
             onStartChatByHandle={handleMessageUser}
             onOpenProfile={pushProfile}
-            onNeedAuth={() => setOnboardingOpen(true)}
+            onNeedAuth={() => {}}
             onNeedSubscribe={() => openApplePay('plans')}
           />
         )}
@@ -766,50 +928,34 @@ export function App() {
             onOpenSaveSheet={() => setSaveVaultOpen(true)}
             onOpenApplePay={openApplePay}
             onToggleAutoExtraUsage={handleToggleAutoExtraUsage}
-            onNeedAuth={() => setOnboardingOpen(true)}
+            onNeedAuth={() => {}}
           />
         )}
 
-        {activeTab === 'profile' &&
-          (session ? (
-            <ProfileView
-              handle={session.handle}
-              refreshKey={profileRefreshKey}
-              embedded
-              session={session}
-              usage={usage}
-              onOpenPost={pushPost}
-              onOpenProfile={pushProfile}
-              onMessageUser={(handle) => void handleMessageUser(handle)}
-              onOpenEditProfile={(prof) => {
-                setEditingProfile(prof)
-                setEditProfileOpen(true)
-              }}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onOpenApplePay={openApplePay}
-              onLike={handleLikePost}
-              onShare={handleSharePost}
-              onNeedAuth={() => setOnboardingOpen(true)}
-            />
-          ) : (
-            <div className="mx-auto flex h-full w-full max-w-sm flex-col items-center justify-center px-6 pb-24 text-center">
-              <ForeverBrandMark className="size-11" />
-              <h2 className="mt-4 text-[20px] font-bold tracking-tight text-white">
-                Your permanent profile
-              </h2>
-              <p className="mt-1.5 text-[14px] leading-relaxed text-[#8e8e98]">
-                Claim your on-chain @handle to post, send encrypted messages, and keep files in Vault.
-              </p>
-              <button
-                type="button"
-                onClick={() => setOnboardingOpen(true)}
-                className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white px-5 text-[14px] font-semibold text-black transition-opacity hover:opacity-90"
-              >
-                <AppleLogoIcon className="size-4" />
-                <span>Sign in to Continue</span>
-              </button>
-            </div>
-          ))}
+        {activeTab === 'profile' && session && (
+          <ProfileView
+            handle={session.handle}
+            refreshKey={profileRefreshKey}
+            embedded
+            session={session}
+            usage={usage}
+            onOpenPost={pushPost}
+            onOpenProfile={pushProfile}
+            onMessageUser={(handle) => void handleMessageUser(handle)}
+            onOpenEditProfile={(prof) => {
+              setEditingProfile(prof)
+              setEditProfileOpen(true)
+            }}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenApplePay={openApplePay}
+            onUsageUpdated={setUsage}
+            onShowToast={showToast}
+            onLike={handleLikePost}
+            onBoost={handleBoostPost}
+            onShare={handleSharePost}
+            onNeedAuth={() => {}}
+          />
+        )}
       </AppShell>
     </>
   )

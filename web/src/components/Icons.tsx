@@ -68,3 +68,31 @@ export function FaceIdIcon({ className = 'size-5' }: { className?: string }) {
     </svg>
   )
 }
+
+/**
+ * Crisp 20px geometric safe/vault icon with rounded door frame, circular dial, and spoke ticks.
+ */
+export function VaultSafeIcon({ className = 'size-5' }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <rect x="3" y="3" width="18" height="17.5" rx="3.5" />
+      <path d="M7 20.5v1" />
+      <path d="M17 20.5v1" />
+      <circle cx="12" cy="11.75" r="3.2" />
+      <circle cx="12" cy="11.75" r="0.8" fill="currentColor" stroke="none" />
+      <path d="M7.3 7.05 9.7 9.45" />
+      <path d="M16.7 7.05 14.3 9.45" />
+      <path d="M7.3 16.45 9.7 14.05" />
+      <path d="M16.7 16.45 14.3 14.05" />
+    </svg>
+  )
+}

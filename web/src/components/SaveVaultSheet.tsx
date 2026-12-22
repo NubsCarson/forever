@@ -151,7 +151,7 @@ export function SaveVaultSheet({
               Save to Vault
             </GlassDialogTitle>
             <GlassDialogDescription className="mt-0.5 text-[12px] leading-snug opacity-65">
-              Keep private notes, photos, and files permanently.
+              Keep private notes, photos, and files.
             </GlassDialogDescription>
           </div>
           <button
@@ -294,7 +294,7 @@ export function SaveVaultSheet({
             disabled={saving}
             className="mt-1 inline-flex min-h-[44px] w-full items-center justify-center rounded-full bg-neutral-950 px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-white dark:text-neutral-950"
           >
-            {saving ? 'Saving...' : 'Save Permanently'}
+            {saving ? 'Saving...' : 'Save to Vault'}
           </button>
         </form>
       </GlassDialogContent>

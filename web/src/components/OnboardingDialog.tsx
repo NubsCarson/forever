@@ -93,7 +93,7 @@ export function OnboardingDialog({
         <ul className="flex flex-col gap-2 rounded-2xl border border-current/10 bg-current/[0.03] px-3.5 py-3 text-[12px]">
           <li className="flex items-center gap-2.5">
             <Archive className="size-3.5 shrink-0 opacity-65" aria-hidden="true" />
-            <span>Posts, photos, and notes saved permanently</span>
+            <span>Posts, photos, and notes kept in your vault</span>
           </li>
           <li className="flex items-center gap-2.5">
             <Lock className="size-3.5 shrink-0 opacity-65" aria-hidden="true" />

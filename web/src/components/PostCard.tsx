@@ -1,5 +1,7 @@
-import { Film, Heart, MessageCircle, Play, Share } from 'lucide-react'
-import type { FeedPost } from '@/lib/types'
+import { useState } from 'react'
+import { Film, Heart, MessageCircle, Play, Share, Zap } from 'lucide-react'
+import type { BoostAmountCents, FeedPost } from '@/lib/types'
+import { UserAvatar } from './UserAvatar'
 
 export function formatRelativeTime(iso: string): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
@@ -11,6 +13,16 @@ export function formatRelativeTime(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 
+export function formatCentsUsd(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`
+}
+
+const BOOST_OPTIONS: readonly { label: string; cents: BoostAmountCents }[] = [
+  { label: '$0.25', cents: 25 },
+  { label: '$1', cents: 100 },
+  { label: '$5', cents: 500 },
+]
+
 interface PostCardProps {
   post: FeedPost
   isPlayingVideo?: boolean
@@ -18,6 +30,7 @@ interface PostCardProps {
   onOpenPost: (postId: string) => void
   onOpenProfile: (handle: string) => void
   onLike: (postId: string) => Promise<void>
+  onBoost?: (postId: string, amountCents: BoostAmountCents) => Promise<void>
   onShare: (post: FeedPost) => void
 }
 
@@ -28,9 +41,25 @@ export function PostCard({
   onOpenPost,
   onOpenProfile,
   onLike,
+  onBoost,
   onShare,
 }: PostCardProps) {
+  const [boostMenuOpen, setBoostMenuOpen] = useState(false)
+  const [boosting, setBoosting] = useState(false)
   const posterSrc = post.videoPosterUrl || post.mediaUrl
+
+  const handleSelectBoost = async (amountCents: BoostAmountCents) => {
+    if (!onBoost || boosting) return
+    setBoosting(true)
+    try {
+      await onBoost(post.id, amountCents)
+      setBoostMenuOpen(false)
+    } catch {
+      setBoostMenuOpen(false)
+    } finally {
+      setBoosting(false)
+    }
+  }
 
   return (
     <article className="flex gap-3 px-3.5 py-3 transition-colors hover:bg-white/[0.02]">
@@ -41,9 +70,9 @@ export function PostCard({
           onOpenProfile(post.authorHandle)
         }}
         aria-label={`View profile for ${post.authorName}`}
-        className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full border border-white/12 bg-[#161618] text-[13px] font-semibold text-white transition-colors hover:border-white/25"
+        className="mt-0.5 shrink-0 rounded-full transition-opacity hover:opacity-85"
       >
-        {post.authorName.slice(0, 1).toUpperCase()}
+        <UserAvatar src={post.avatarUrl} name={post.authorName} size="md" />
       </button>
 
       <div className="min-w-0 flex-1">
@@ -175,8 +204,8 @@ export function PostCard({
           </button>
         ) : null}
 
-        {/* Clean native action row: Reply, Like, Share */}
-        <div className="mt-1.5 flex items-center gap-5">
+        {/* Clean native action row: Reply, Like, Boost, Share */}
+        <div className="mt-1.5 flex flex-wrap items-center gap-3.5">
           <button
             type="button"
             onClick={(e) => {
@@ -214,6 +243,59 @@ export function PostCard({
             />
             <span>{post.likesCount}</span>
           </button>
+
+          {!post.isOwnPost && onBoost && (
+            <div className="relative inline-flex items-center">
+              <button
+                type="button"
+                aria-expanded={boostMenuOpen}
+                aria-label={`Boost post by ${post.authorName}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setBoostMenuOpen((prev) => !prev)
+                }}
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-2 text-[12px] font-medium tabular-nums transition-colors ${
+                  post.boostedCents > 0 || boostMenuOpen
+                    ? 'text-amber-300 hover:bg-amber-400/10'
+                    : 'text-[#8e8e98] hover:bg-white/[0.06] hover:text-white'
+                }`}
+              >
+                <Zap
+                  className={`size-[15px] ${post.boostedCents > 0 ? 'fill-current' : ''}`}
+                  aria-hidden="true"
+                />
+                {post.boostedCents > 0 && <span>{formatCentsUsd(post.boostedCents)}</span>}
+              </button>
+
+              {boostMenuOpen && (
+                <div
+                  role="group"
+                  aria-label="Boost amount"
+                  onClick={(e) => e.stopPropagation()}
+                  className="ml-1 inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-[#121214]/98 p-0.5 shadow-lg"
+                >
+                  {BOOST_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.cents}
+                      type="button"
+                      disabled={boosting}
+                      onClick={() => void handleSelectBoost(opt.cents)}
+                      className="rounded-full px-2 py-1 text-[11px] font-semibold text-white tabular-nums transition-colors hover:bg-white hover:text-black disabled:opacity-45"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {post.isOwnPost && post.boostedCents > 0 && (
+            <span className="inline-flex min-h-[34px] items-center gap-1 px-1.5 text-[12px] font-medium text-amber-300 tabular-nums">
+              <Zap className="size-[14px] fill-current" aria-hidden="true" />
+              <span>{formatCentsUsd(post.boostedCents)}</span>
+            </span>
+          )}
 
           <button
             type="button"

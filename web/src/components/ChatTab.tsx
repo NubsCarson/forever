@@ -15,6 +15,7 @@ import type {
   ChatConversationSummary,
   DecryptedChatMessage,
 } from '@/lib/types'
+import { UserAvatar } from './UserAvatar'
 
 interface ChatTabProps {
   session: AuthSessionView | null
@@ -322,12 +323,11 @@ export function ChatTab({
                     }`}
                   >
                     <div className="relative shrink-0">
-                      <span
-                        aria-hidden="true"
-                        className="flex size-11 items-center justify-center rounded-full border border-white/12 bg-[#161618] text-[15px] font-semibold text-white"
-                      >
-                        {conv.peer.displayName.slice(0, 1).toUpperCase()}
-                      </span>
+                      <UserAvatar
+                        src={conv.peer.avatarUrl}
+                        name={conv.peer.displayName}
+                        size="lg"
+                      />
                       {conv.peer.online && (
                         <span
                           aria-hidden="true"
@@ -407,12 +407,11 @@ export function ChatTab({
               className="flex min-w-0 items-center gap-2 rounded-full pr-2 text-left transition-opacity hover:opacity-85"
             >
               <div className="relative shrink-0">
-                <span
-                  aria-hidden="true"
-                  className="flex size-9 items-center justify-center rounded-full border border-white/12 bg-[#161618] text-[13px] font-semibold text-white"
-                >
-                  {conv.peer.displayName.slice(0, 1).toUpperCase()}
-                </span>
+                <UserAvatar
+                  src={conv.peer.avatarUrl}
+                  name={conv.peer.displayName}
+                  size="md"
+                />
                 {conv.peer.online && (
                   <span
                     aria-hidden="true"

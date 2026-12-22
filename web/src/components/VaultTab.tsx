@@ -289,7 +289,7 @@ export function VaultTab({
             <Lock className="size-5 text-[#8e8e98]" aria-hidden="true" />
             <p className="text-[14px] font-semibold text-white">Sign in to open your Vault</p>
             <p className="text-[12px] text-[#8e8e98]">
-              Your permanent notes, photos, and files appear here.
+              Your notes, photos, and files appear here.
             </p>
           </div>
         ) : loading && items.length === 0 ? (
@@ -302,7 +302,7 @@ export function VaultTab({
           <div className="surface-card rounded-[18px] p-5 text-center">
             <p className="text-[14px] font-semibold text-white">Your Vault is empty</p>
             <p className="mt-1 text-[12px] text-[#8e8e98]">
-              Tap Save above to store a note, photo, or file permanently.
+              Tap Save above to store a note, photo, or file.
             </p>
           </div>
         ) : filteredItems.length === 0 ? (

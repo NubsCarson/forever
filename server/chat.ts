@@ -15,7 +15,7 @@ import {
   validateEncryptedDmEnvelope,
 } from "../shared/crypto.js";
 import type { AuthService, UserRecord } from "./auth.js";
-import { normalizeHandle } from "./auth.js";
+import { normalizeHandle, SEEDED_AVATARS_BY_HANDLE } from "./auth.js";
 import { BillingEngine } from "./billing.js";
 import { IQ_CODE_IN_PROGRAM_ID, StewardPolicyEngine } from "./steward.js";
 
@@ -78,6 +78,7 @@ export class ChatService {
         displayName: "Zo",
         bio: "Building Forever apps and permanent media",
         avatarHue: 205,
+        avatarUrl: SEEDED_AVATARS_BY_HANDLE["@zo"],
         dmPublicKeyHex: zoKeys.publicKeyHex,
         isDemoPeer: true,
         online: true,
@@ -98,6 +99,7 @@ export class ChatService {
         displayName: "Alex",
         bio: "Music collector, film nerd, night owl",
         avatarHue: 158,
+        avatarUrl: SEEDED_AVATARS_BY_HANDLE["@alex"],
         dmPublicKeyHex: alexKeys.publicKeyHex,
         isDemoPeer: true,
         online: true,
@@ -122,6 +124,7 @@ export class ChatService {
           displayName: "Mia",
           bio: "Film stills, choreography breakdowns, and late-night camera roll notes",
           avatarHue: 332,
+          avatarUrl: SEEDED_AVATARS_BY_HANDLE["@mia"],
           dmPublicKeyHex: miaKeys.publicKeyHex,
           isDemoPeer: true,
           online: true,
@@ -139,6 +142,7 @@ export class ChatService {
           displayName: "Kai",
           bio: "Sound design, visual archives, and favorite mixes preserved forever",
           avatarHue: 42,
+          avatarUrl: SEEDED_AVATARS_BY_HANDLE["@kai"],
           dmPublicKeyHex: kaiKeys.publicKeyHex,
           isDemoPeer: true,
           online: true,
@@ -156,6 +160,7 @@ export class ChatService {
           displayName: "BlockChan Archive",
           bio: "Curated music videos, classic screenings, and permanent community threads",
           avatarHue: 275,
+          avatarUrl: SEEDED_AVATARS_BY_HANDLE["@blockchan"],
           dmPublicKeyHex: blockchanKeys.publicKeyHex,
           isDemoPeer: true,
           online: true,
@@ -184,7 +189,17 @@ export class ChatService {
     const out: ChatContact[] = [];
 
     for (const peer of this.demoPeers.values()) {
-      out.push(peer.contact);
+      const registered = this.auth.getUserByHandle(peer.contact.handle);
+      out.push(
+        registered
+          ? {
+              ...peer.contact,
+              displayName: registered.displayName,
+              avatarHue: registered.avatarHue,
+              ...(registered.avatarUrl ? { avatarUrl: registered.avatarUrl } : { avatarUrl: undefined }),
+            }
+          : peer.contact,
+      );
     }
 
     for (const user of this.auth.listUsers()) {
@@ -197,6 +212,7 @@ export class ChatService {
         displayName: user.displayName,
         bio: "Forever member",
         avatarHue: user.avatarHue,
+        ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
         dmPublicKeyHex: pubHex,
         isDemoPeer: false,
         online: true,
@@ -217,7 +233,17 @@ export class ChatService {
     const normalized = normalizeHandle(handleRaw);
     if (!normalized) return null;
     const demo = this.demoPeers.get(normalized);
-    if (demo) return demo.contact;
+    if (demo) {
+      const registered = this.auth.getUserByHandle(normalized);
+      return registered
+        ? {
+            ...demo.contact,
+            displayName: registered.displayName,
+            avatarHue: registered.avatarHue,
+            ...(registered.avatarUrl ? { avatarUrl: registered.avatarUrl } : { avatarUrl: undefined }),
+          }
+        : demo.contact;
+    }
 
     const user = this.auth.getUserByHandle(normalized);
     if (user) {
@@ -228,6 +254,7 @@ export class ChatService {
         displayName: user.displayName,
         bio: "Forever member",
         avatarHue: user.avatarHue,
+        ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
         dmPublicKeyHex: pubHex,
         isDemoPeer: false,
         online: true,

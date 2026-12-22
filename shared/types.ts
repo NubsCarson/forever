@@ -12,6 +12,7 @@ export interface AuthSessionView {
   displayName: string;
   provider: AuthProvider;
   avatarHue: number;
+  avatarUrl?: string;
   dmPublicKeyHex: string;
   deviceKeyRegistered: boolean;
   planId: PlanId | null;
@@ -261,8 +262,10 @@ export interface FeedComment {
   authorHandle: string;
   authorName: string;
   avatarHue: number;
+  avatarUrl?: string;
   body: string;
   createdAt: string;
+  subscriberVerified?: boolean;
   provenance: {
     source: "live-gateway" | "local-permanent";
     txSignature: string;
@@ -277,6 +280,7 @@ export interface FeedPost {
   authorHandle: string;
   authorName: string;
   avatarHue: number;
+  avatarUrl?: string;
   body: string;
   mediaUrl?: string;
   mediaMime?: string;
@@ -291,6 +295,8 @@ export interface FeedPost {
   createdAt: string;
   likesCount: number;
   commentsCount: number;
+  boostsCount: number;
+  boostedCents: number;
   likedByMe?: boolean;
   isOwnPost?: boolean;
   provenance: {
@@ -309,6 +315,7 @@ export interface UserProfile {
   location: string;
   website: string;
   avatarHue: number;
+  avatarUrl?: string;
   joinedAt: string;
   followersCount: number;
   followingCount: number;
@@ -326,6 +333,7 @@ export interface ProfileUpdateRequest {
   location?: string;
   website?: string;
   avatarHue?: number;
+  avatarUrl?: string;
 }
 
 export interface ProfileDetailResponse {
@@ -333,6 +341,7 @@ export interface ProfileDetailResponse {
   posts: FeedPost[];
   mediaPosts: FeedPost[];
   likedPosts: FeedPost[];
+  likesPrivate: true;
 }
 
 export interface FollowToggleResponse {
@@ -392,6 +401,7 @@ export interface ChatContact {
   displayName: string;
   bio: string;
   avatarHue: number;
+  avatarUrl?: string;
   dmPublicKeyHex: string;
   isDemoPeer: boolean;
   online: boolean;
@@ -430,4 +440,198 @@ export interface VaultItem {
   receiptId: string;
   txSignature: string;
   auditEntryId: string;
+}
+
+export type BoostAmountCents = 25 | 100 | 500;
+
+export interface BoostPostRequest {
+  amountCents?: BoostAmountCents;
+}
+
+export interface BoostPostResponse {
+  ok: true;
+  postId: string;
+  boostsCount: number;
+  boostedCents: number;
+  amountCents: number;
+  creatorShareCents: number;
+  platformFeeCents: number;
+  usage: BillingUsageResponse;
+}
+
+export interface CreatorBoostEvent {
+  id: string;
+  postId: string;
+  fromHandle: string;
+  amountCents: number;
+  creatorShareCents: number;
+  createdAt: string;
+}
+
+export interface CreatorEarningsResponse {
+  handle: string;
+  subscriberVerifiedLikes: number;
+  subscriberVerifiedReplies: number;
+  monthlyPoolTotalCents: number;
+  estimatedMonthlyPoolShareCents: number;
+  directBoostsCents: number;
+  claimedCents: number;
+  claimableCents: number;
+  recentBoosts: CreatorBoostEvent[];
+  payoutMode: "extra-usage-credits";
+}
+
+export interface CreatorEarningsClaimResponse {
+  ok: true;
+  claimedCents: number;
+  earnings: CreatorEarningsResponse;
+  usage: BillingUsageResponse;
+}
+
+export interface MonthlySubscriberPoolSummary {
+  activeSubscribers: number;
+  monthlyNetRevenueCents: number;
+  creatorPoolCents: number;
+}
+
+export type ExtraCreditsDebitResult =
+  | { ok: true; usage: BillingUsageResponse }
+  | {
+      ok: false;
+      statusCode: 402;
+      error: string;
+      requiredCents: number;
+      availableCents: number;
+    };
+
+export type PoolCategory = "Video" | "Music" | "Model" | "Archive";
+export type PoolStatus = "funding" | "inscribed" | "expired";
+export type PledgeStatus = "active" | "withdrawn" | "refunded" | "inscribed";
+
+export interface LargeFileInscriptionQuote {
+  fileSizeMb: number;
+  sizeBytes: number;
+  chunkCount: number;
+  estimatedSol: number;
+  targetCents: number;
+}
+
+export interface PatronCurveQuote {
+  patronShares: number;
+  avgMultiplier: number;
+  startMultiplier: number;
+  endMultiplier: number;
+}
+
+export interface CrowdfundPledge {
+  id: string;
+  poolId: string;
+  userId: string;
+  handle: string;
+  displayName: string;
+  amountCents: number;
+  patronShares: number;
+  curveMultiplier: number;
+  patronRank: number;
+  status: PledgeStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PoolTopPatron {
+  handle: string;
+  displayName: string;
+  avatarUrl?: string;
+  amountCents: number;
+  patronShares: number;
+  patronRank: number;
+}
+
+export interface CrowdfundPool {
+  id: string;
+  title: string;
+  description: string;
+  category: PoolCategory;
+  creatorHandle: string;
+  creatorName: string;
+  creatorAvatarUrl?: string;
+  fileSizeMb: number;
+  sizeBytes: number;
+  estimatedChunks: number;
+  estimatedSol: number;
+  contentSha256: string;
+  targetCents: number;
+  raisedCents: number;
+  progressPercent: number;
+  backersCount: number;
+  totalPatronShares: number;
+  currentMultiplier: number;
+  deadlineAt: string;
+  createdAt: string;
+  status: PoolStatus;
+  inscribedAt?: string;
+  inscriptionTxSignature?: string;
+  escrowPdaAddress: string;
+  myPledgeCents: number;
+  myPatronShares: number;
+  myPatronRank: number | null;
+  canWithdraw: boolean;
+  canClaimRefund: boolean;
+  topPatrons: PoolTopPatron[];
+}
+
+export interface CreatePoolInput {
+  title: string;
+  description: string;
+  category?: PoolCategory | string;
+  fileSizeMb: number;
+  deadlineHours?: number;
+  contentSha256?: string;
+}
+
+export interface PoolsListResponse {
+  pools: CrowdfundPool[];
+  count: number;
+}
+
+export interface PoolDetailResponse {
+  pool: CrowdfundPool;
+}
+
+export interface CreatePoolResponse {
+  ok: true;
+  pool: CrowdfundPool;
+  quote: LargeFileInscriptionQuote;
+}
+
+export interface PledgePoolResponse {
+  ok: true;
+  pool: CrowdfundPool;
+  pledge: CrowdfundPledge;
+  chargedCents: number;
+  requestedCents: number;
+  cappedToRemaining: boolean;
+  graduated: boolean;
+  usage: BillingUsageResponse;
+}
+
+export interface WithdrawPoolResponse {
+  ok: true;
+  pool: CrowdfundPool;
+  refundedCents: number;
+  withdrawnPledgeIds: string[];
+  usage: BillingUsageResponse;
+}
+
+export interface RefundPoolResponse {
+  ok: true;
+  pool: CrowdfundPool;
+  refundedCents: number;
+  refundedPledgeIds: string[];
+  usage: BillingUsageResponse;
+}
+
+export interface SimulateExpirePoolResponse {
+  ok: true;
+  pool: CrowdfundPool;
 }

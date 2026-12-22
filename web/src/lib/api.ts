@@ -4,9 +4,15 @@ import type {
   AuthProvider,
   AuthSessionView,
   BillingUsageResponse,
+  BoostAmountCents,
+  BoostPostResponse,
   ChatContact,
   ChatConversationSummary,
   ChatMessageRecord,
+  CreatePoolInput,
+  CreatePoolResponse,
+  CreatorEarningsClaimResponse,
+  CreatorEarningsResponse,
   CreditPackId,
   EncryptedDmEnvelope,
   EncryptedKeyBackup,
@@ -16,9 +22,14 @@ import type {
   FeedTag,
   FollowToggleResponse,
   PlanId,
+  PledgePoolResponse,
+  PoolDetailResponse,
+  PoolsListResponse,
   ProfileDetailResponse,
   ProfileUpdateRequest,
+  RefundPoolResponse,
   RelayerReceipt,
+  SimulateExpirePoolResponse,
   StewardAuditEntry,
   StewardEvaluateResponse,
   StewardPolicyConfig,
@@ -27,6 +38,7 @@ import type {
   UserProfile,
   VaultItem,
   WatchVideo,
+  WithdrawPoolResponse,
 } from './types'
 
 const TOKEN_STORAGE_KEY = 'forever_session_token_v1'
@@ -215,6 +227,69 @@ export async function toggleFeedLike(postId: string): Promise<{
   likedByMe: boolean
 }> {
   return apiRequest(`/api/feed/${encodeURIComponent(postId)}/like`, {
+    method: 'POST',
+  })
+}
+
+export async function boostFeedPost(
+  postId: string,
+  amountCents: BoostAmountCents = 25,
+): Promise<BoostPostResponse> {
+  return apiRequest(`/api/feed/${encodeURIComponent(postId)}/boost`, {
+    method: 'POST',
+    body: JSON.stringify({ amountCents }),
+  })
+}
+
+export async function fetchMyEarnings(): Promise<CreatorEarningsResponse> {
+  return apiRequest('/api/earnings/me')
+}
+
+export async function claimMyEarnings(): Promise<CreatorEarningsClaimResponse> {
+  return apiRequest('/api/earnings/claim', {
+    method: 'POST',
+  })
+}
+
+export async function fetchPools(): Promise<PoolsListResponse> {
+  return apiRequest('/api/pools')
+}
+
+export async function fetchPool(poolId: string): Promise<PoolDetailResponse> {
+  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}`)
+}
+
+export async function createPool(input: CreatePoolInput): Promise<CreatePoolResponse> {
+  return apiRequest('/api/pools', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function pledgePool(
+  poolId: string,
+  amountCents: number,
+): Promise<PledgePoolResponse> {
+  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/pledge`, {
+    method: 'POST',
+    body: JSON.stringify({ amountCents }),
+  })
+}
+
+export async function withdrawPool(poolId: string): Promise<WithdrawPoolResponse> {
+  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/withdraw`, {
+    method: 'POST',
+  })
+}
+
+export async function refundPool(poolId: string): Promise<RefundPoolResponse> {
+  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/refund`, {
+    method: 'POST',
+  })
+}
+
+export async function simulateExpirePool(poolId: string): Promise<SimulateExpirePoolResponse> {
+  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/expire-test`, {
     method: 'POST',
   })
 }

@@ -19,7 +19,9 @@ import {
   type StripeWebhookEventPayload,
 } from "./billing.js";
 import { ChatService } from "./chat.js";
+import { CreatorEarningsService } from "./earnings.js";
 import { FeedService } from "./feed.js";
+import { CrowdfundPoolService, type CrowdfundPool } from "./pools.js";
 import { ProfileService } from "./profiles.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
 import { StewardPolicyEngine, verifyStewardAuditChain } from "./steward.js";
@@ -252,6 +254,8 @@ export interface AppInstance {
   auth: AuthService;
   watch: WatchService;
   feed: FeedService;
+  earnings: CreatorEarningsService;
+  pools: CrowdfundPoolService;
   profiles: ProfileService;
   chat: ChatService;
   vault: VaultService;
@@ -289,14 +293,28 @@ export function createApp(options?: CreateAppOptions): AppInstance {
     remoteApiUrl: options?.remoteStewardApiUrl,
     remoteApiKey: options?.remoteStewardApiKey,
   });
-  const billing = new BillingEngine(steward);
+  const billing = new BillingEngine(steward, { mode });
   const relayer = new GaslessSponsorRelayer(steward);
   const auth = new AuthService(steward, billing, relayer);
   const watch = new WatchService({ videoDir: options?.videoDir });
   const feed = new FeedService(watch, billing, relayer, dataDir);
+  const earnings = new CreatorEarningsService(billing, feed, dataDir, { mode });
+  const pools = new CrowdfundPoolService(billing, { dataDir });
   const profiles = new ProfileService(auth, feed, steward, dataDir);
   const chat = new ChatService(auth, billing, steward);
   const vault = new VaultService(vaultStorageDir, billing, relayer);
+
+  const enrichPoolAvatars = (pool: CrowdfundPool): CrowdfundPool => {
+    const creatorAvatarUrl = profiles.getAvatarUrlForHandle(pool.creatorHandle);
+    return {
+      ...pool,
+      ...(creatorAvatarUrl ? { creatorAvatarUrl } : {}),
+      topPatrons: pool.topPatrons.map((patron) => {
+        const avatarUrl = profiles.getAvatarUrlForHandle(patron.handle);
+        return avatarUrl ? { ...patron, avatarUrl } : patron;
+      }),
+    };
+  };
 
   const server = http.createServer(async (req, res) => {
     applySecurityHeaders(res);
@@ -385,7 +403,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         setSessionCookie(res, result.token);
         sendJson(res, 201, {
           token: result.token,
-          session: result.session,
+          session: auth.toSessionView(result.user, result.billing),
           billing: result.billing,
         });
         return;
@@ -613,8 +631,239 @@ export function createApp(options?: CreateAppOptions): AppInstance {
       if (likeMatch && method === "POST") {
         const user = auth.getUserFromRequest(req, url);
         const actorKey = user?.userId || req.socket.remoteAddress || "guest";
-        const result = feed.toggleLike(decodeURIComponent(likeMatch[1]), actorKey, user?.handle);
+        const isSubscriber = user ? billing.isActiveSubscriber(user.userId) : false;
+        const result = feed.toggleLike(
+          decodeURIComponent(likeMatch[1]),
+          actorKey,
+          user?.handle,
+          isSubscriber,
+        );
         sendJson(res, 200, result);
+        return;
+      }
+
+      const boostMatch = pathname.match(/^\/api\/feed\/([^/]+)\/boost$/);
+      if (boostMatch && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to boost a post" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await earnings.boostPost(
+          user,
+          decodeURIComponent(boostMatch[1]),
+          body.amountCents,
+        );
+        if (!result.ok) {
+          sendJson(res, result.statusCode, {
+            error: result.error,
+            ...(result.requiredCents !== undefined
+              ? { requiredCents: result.requiredCents, availableCents: result.availableCents }
+              : {}),
+          });
+          return;
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // ------------------------------------------------------------------
+      // Subscriber-Funded Creator Earnings
+      // ------------------------------------------------------------------
+      if (pathname === "/api/earnings/me" && method === "GET") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to view your creator earnings" });
+          return;
+        }
+        const summary = await earnings.getEarningsForUser(user);
+        sendJson(res, 200, summary);
+        return;
+      }
+
+      if (pathname === "/api/earnings/claim" && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to claim creator earnings" });
+          return;
+        }
+        const claimed = await earnings.claimEarnings(user);
+        if (!claimed.ok) {
+          sendJson(res, claimed.statusCode, { error: claimed.error });
+          return;
+        }
+        sendJson(res, 200, claimed);
+        return;
+      }
+
+      // ------------------------------------------------------------------
+      // Crowdfund-to-Inscribe Refundable Escrow Pools
+      // ------------------------------------------------------------------
+      if (pathname === "/api/pools" && method === "GET") {
+        const viewer = auth.getUserFromRequest(req, url);
+        const list = pools.listPools(viewer?.userId).map(enrichPoolAvatars);
+        sendJson(res, 200, { pools: list, count: list.length });
+        return;
+      }
+
+      if (pathname === "/api/pools" && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to create a crowdfund pool" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const created = pools.createPool(
+          {
+            userId: user.userId,
+            handle: user.handle,
+            displayName: user.displayName,
+          },
+          {
+            title: typeof body.title === "string" ? body.title : "",
+            description: typeof body.description === "string" ? body.description : "",
+            category: typeof body.category === "string" ? body.category : undefined,
+            fileSizeMb: body.fileSizeMb as number,
+            deadlineHours:
+              body.deadlineHours !== undefined ? (body.deadlineHours as number) : undefined,
+            contentSha256:
+              typeof body.contentSha256 === "string" ? body.contentSha256 : undefined,
+          },
+        );
+        if (!created.ok) {
+          sendJson(res, created.statusCode, { error: created.error });
+          return;
+        }
+        sendJson(res, 201, {
+          ok: true,
+          pool: enrichPoolAvatars(created.pool),
+          quote: created.quote,
+        });
+        return;
+      }
+
+      const poolPledgeMatch = pathname.match(/^\/api\/pools\/([^/]+)\/pledge$/);
+      if (poolPledgeMatch && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to pledge to a pool" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await pools.pledgeToPool(
+          {
+            userId: user.userId,
+            handle: user.handle,
+            displayName: user.displayName,
+          },
+          decodeURIComponent(poolPledgeMatch[1]),
+          body.amountCents as number,
+        );
+        if (!result.ok) {
+          sendJson(res, result.statusCode, { error: result.error });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          pool: enrichPoolAvatars(result.pool),
+          pledge: result.pledge,
+          chargedCents: result.chargedCents,
+          requestedCents: result.requestedCents,
+          cappedToRemaining: result.cappedToRemaining,
+          graduated: result.graduated,
+          usage: billing.getUsage(user.userId),
+        });
+        return;
+      }
+
+      const poolWithdrawMatch = pathname.match(/^\/api\/pools\/([^/]+)\/withdraw$/);
+      if (poolWithdrawMatch && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to withdraw your pledge" });
+          return;
+        }
+        const result = pools.withdrawPledge(
+          { userId: user.userId },
+          decodeURIComponent(poolWithdrawMatch[1]),
+        );
+        if (!result.ok) {
+          sendJson(res, result.statusCode, { error: result.error });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          pool: enrichPoolAvatars(result.pool),
+          refundedCents: result.refundedCents,
+          withdrawnPledgeIds: result.withdrawnPledgeIds,
+          usage: billing.getUsage(user.userId),
+        });
+        return;
+      }
+
+      const poolRefundMatch = pathname.match(/^\/api\/pools\/([^/]+)\/refund$/);
+      if (poolRefundMatch && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to claim an expired pool refund" });
+          return;
+        }
+        const result = pools.claimExpiredRefund(
+          { userId: user.userId },
+          decodeURIComponent(poolRefundMatch[1]),
+        );
+        if (!result.ok) {
+          sendJson(res, result.statusCode, { error: result.error });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          pool: enrichPoolAvatars(result.pool),
+          refundedCents: result.refundedCents,
+          refundedPledgeIds: result.refundedPledgeIds,
+          usage: billing.getUsage(user.userId),
+        });
+        return;
+      }
+
+      const poolExpireTestMatch = pathname.match(/^\/api\/pools\/([^/]+)\/expire-test$/);
+      if (poolExpireTestMatch && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to test pool expiry" });
+          return;
+        }
+        if (mode !== "local-dry-run") {
+          sendJson(res, 403, {
+            error: "Simulated pool expiry is only available in local-dry-run mode.",
+          });
+          return;
+        }
+        const result = pools.simulateExpireForLocalTest(
+          decodeURIComponent(poolExpireTestMatch[1]),
+          user.userId,
+        );
+        if (!result.ok) {
+          sendJson(res, result.statusCode, { error: result.error });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          pool: enrichPoolAvatars(result.pool),
+        });
+        return;
+      }
+
+      const poolDetailMatch = pathname.match(/^\/api\/pools\/([^/]+)$/);
+      if (poolDetailMatch && method === "GET") {
+        const viewer = auth.getUserFromRequest(req, url);
+        const pool = pools.getPool(decodeURIComponent(poolDetailMatch[1]), viewer?.userId);
+        if (!pool) {
+          sendJson(res, 404, { error: "Pool not found." });
+          return;
+        }
+        sendJson(res, 200, { pool: enrichPoolAvatars(pool) });
         return;
       }
 
@@ -689,12 +938,17 @@ export function createApp(options?: CreateAppOptions): AppInstance {
           return;
         }
         const body = await readJsonBody(req);
+        if ("avatarUrl" in body && body.avatarUrl !== undefined && typeof body.avatarUrl !== "string") {
+          sendJson(res, 400, { error: "Profile picture must be a valid image URL or base64 image." });
+          return;
+        }
         const updated = await profiles.updateMyProfile(user, {
           displayName: typeof body.displayName === "string" ? body.displayName : undefined,
           bio: typeof body.bio === "string" ? body.bio : undefined,
           location: typeof body.location === "string" ? body.location : undefined,
           website: typeof body.website === "string" ? body.website : undefined,
           avatarHue: typeof body.avatarHue === "number" ? body.avatarHue : undefined,
+          avatarUrl: "avatarUrl" in body ? (body.avatarUrl as string | undefined) : undefined,
         });
         if (!updated.ok) {
           sendJson(res, updated.statusCode, { error: updated.error });
@@ -916,6 +1170,8 @@ export function createApp(options?: CreateAppOptions): AppInstance {
     auth,
     watch,
     feed,
+    earnings,
+    pools,
     profiles,
     chat,
     vault,

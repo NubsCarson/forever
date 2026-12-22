@@ -1,7 +1,9 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { Archive, Home, MessageCircle, Monitor, Smartphone, User } from 'lucide-react'
+import { Home, MessageCircle, Monitor, Smartphone, User } from 'lucide-react'
 import { GlassTabs } from '@/components/liquid-glass'
 import type { AuthSessionView, TabId } from '@/lib/types'
+import { VaultSafeIcon } from './Icons'
+import { UserAvatar } from './UserAvatar'
 
 interface AppShellProps {
   activeTab: TabId
@@ -13,6 +15,7 @@ interface AppShellProps {
   hideChromeOnMobile?: boolean
   hasFullScreenOverlay?: boolean
   scrollToTopSignal?: number
+  gateScreen?: ReactNode
   floatingAction?: ReactNode
   fullScreenView?: ReactNode
   toastMessage?: string | null
@@ -30,6 +33,7 @@ export function AppShell({
   hideChromeOnMobile = false,
   hasFullScreenOverlay = false,
   scrollToTopSignal = 0,
+  gateScreen,
   floatingAction,
   fullScreenView,
   toastMessage,
@@ -52,14 +56,21 @@ export function AppShell({
   }, [scrollToTopSignal])
 
   const tabOptions = [
-    { value: 'feed' as const, label: 'Feed', icon: <Home aria-hidden="true" /> },
+    {
+      value: 'feed' as const,
+      label: '',
+      title: 'Feed',
+      'aria-label': 'Feed',
+      icon: <Home strokeWidth={1.9} aria-hidden="true" />,
+    },
     {
       value: 'chat' as const,
-      label: 'Chat',
+      label: '',
+      title: 'Chat',
       'aria-label': unreadChats > 0 ? `Chat, ${unreadChats} threads` : 'Chat',
       icon: (
         <span className="relative inline-flex">
-          <MessageCircle aria-hidden="true" />
+          <MessageCircle strokeWidth={1.9} aria-hidden="true" />
           {unreadChats > 0 && (
             <span
               aria-hidden="true"
@@ -69,20 +80,31 @@ export function AppShell({
         </span>
       ),
     },
-    { value: 'vault' as const, label: 'Vault', icon: <Archive aria-hidden="true" /> },
+    {
+      value: 'vault' as const,
+      label: '',
+      title: 'Vault',
+      'aria-label': 'Vault',
+      icon: <VaultSafeIcon />,
+    },
     {
       value: 'profile' as const,
-      label: 'You',
+      label: '',
+      title: 'You',
       'aria-label': session ? `Profile ${session.handle}` : 'Profile',
       icon: session ? (
-        <span
-          aria-hidden="true"
-          className="inline-flex size-[18px] items-center justify-center rounded-full border border-white/25 bg-[#1b1b1f] text-[10px] leading-none font-bold text-white"
-        >
-          {session.displayName.slice(0, 1).toUpperCase()}
-        </span>
+        <UserAvatar
+          src={session.avatarUrl}
+          name={session.displayName}
+          size="xs"
+          className={`size-6 text-[10px] transition-shadow ${
+            activeTab === 'profile'
+              ? 'border-white/70 ring-[1.5px] ring-white'
+              : 'border-white/20 opacity-90'
+          }`}
+        />
       ) : (
-        <User aria-hidden="true" />
+        <User strokeWidth={1.9} aria-hidden="true" />
       ),
     },
   ]
@@ -140,70 +162,73 @@ export function AppShell({
             </div>
           )}
 
-          {/* Headerless app viewport: content starts at y=0 */}
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <main ref={mainRef} id="main-content" className={mainClassName}>
-              {children}
-            </main>
+          {gateScreen ? (
+            <div className="relative flex min-h-0 flex-1 flex-col bg-black">{gateScreen}</div>
+          ) : (
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <main ref={mainRef} id="main-content" className={mainClassName}>
+                {children}
+              </main>
 
-            {/* Full-screen pushed views (PostThreadView / other user's ProfileView) */}
-            {fullScreenView}
+              {/* Full-screen pushed views (PostThreadView / other user's ProfileView) */}
+              {fullScreenView}
 
-            {/* Floating action (e.g. Feed + Compose button) */}
-            {floatingAction && !hideChromeOnMobile && !hasFullScreenOverlay && (
+              {/* Floating action (e.g. Feed + Compose button) */}
+              {floatingAction && !hideChromeOnMobile && !hasFullScreenOverlay && (
+                <div
+                  className="pointer-events-auto absolute right-4 z-30"
+                  style={{ bottom: 'calc(4.75rem + env(safe-area-inset-bottom, 0px))' }}
+                >
+                  {floatingAction}
+                </div>
+              )}
+
+              {/* Subtle monochrome toast */}
+              {toastMessage && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4"
+                  style={{
+                    bottom: hasFullScreenOverlay
+                      ? 'calc(4.5rem + env(safe-area-inset-bottom, 0px))'
+                      : 'calc(4.85rem + env(safe-area-inset-bottom, 0px))',
+                  }}
+                >
+                  <span className="rounded-full border border-white/15 bg-[#121214]/95 px-3.5 py-1.5 text-[12px] font-medium text-white shadow-lg backdrop-blur-xl">
+                    {toastMessage}
+                  </span>
+                </div>
+              )}
+
+              {/* Soft OLED black fade behind floating 4-tab Liquid Glass dock */}
               <div
-                className="pointer-events-auto absolute right-4 z-30"
-                style={{ bottom: 'calc(4.75rem + env(safe-area-inset-bottom, 0px))' }}
+                aria-hidden="true"
+                className={`${hideBottomFadeClass} pointer-events-none absolute inset-x-0 bottom-0 z-20 h-20 bg-gradient-to-t from-black via-black/80 to-transparent`}
+              />
+
+              {/* Compact Icon-Only Floating 4-Tab Liquid Glass Bottom Dock */}
+              <nav
+                aria-label="Primary"
+                className={`${hideDockClass} pointer-events-none absolute inset-x-0 bottom-0 z-30 justify-center px-3.5`}
+                style={{ paddingBottom: 'max(0.65rem, env(safe-area-inset-bottom, 0px))' }}
               >
-                {floatingAction}
-              </div>
-            )}
+                <div className="pointer-events-auto flex h-[50px] w-full max-w-[236px] items-center rounded-full border border-white/14 bg-[#0d0d0f]/92 p-1 shadow-[0_12px_32px_-12px_rgb(0_0_0/0.75)] backdrop-blur-2xl">
+                  <GlassTabs
+                    aria-label="App sections"
+                    size="sm"
+                    value={activeTab}
+                    onValueChange={onTabChange}
+                    highlightClassName="bg-[#202024] shadow-sm"
+                    className="h-full w-full gap-0.5 bg-transparent! p-0! [&_[role=radio]]:min-h-[40px] [&_[role=radio]]:h-[40px] [&_[role=radio]]:min-w-0 [&_[role=radio]]:flex-1 [&_[role=radio]]:px-0 [&_[role=radio]]:gap-0 [&_[role=radio]_svg]:size-[20px]"
+                    options={tabOptions}
+                  />
+                </div>
+              </nav>
+            </div>
+          )}
 
-            {/* Subtle monochrome toast */}
-            {toastMessage && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4"
-                style={{
-                  bottom: hasFullScreenOverlay
-                    ? 'calc(4.5rem + env(safe-area-inset-bottom, 0px))'
-                    : 'calc(4.85rem + env(safe-area-inset-bottom, 0px))',
-                }}
-              >
-                <span className="rounded-full border border-white/15 bg-[#121214]/95 px-3.5 py-1.5 text-[12px] font-medium text-white shadow-lg backdrop-blur-xl">
-                  {toastMessage}
-                </span>
-              </div>
-            )}
-
-            {/* Soft OLED black fade behind floating 4-tab Liquid Glass dock */}
-            <div
-              aria-hidden="true"
-              className={`${hideBottomFadeClass} pointer-events-none absolute inset-x-0 bottom-0 z-20 h-20 bg-gradient-to-t from-black via-black/80 to-transparent`}
-            />
-
-            {/* Compact Floating 4-Tab Liquid Glass Bottom Bar (Feed, Chat, Vault, You) */}
-            <nav
-              aria-label="Primary"
-              className={`${hideDockClass} pointer-events-none absolute inset-x-0 bottom-0 z-30 justify-center px-3.5`}
-              style={{ paddingBottom: 'max(0.65rem, env(safe-area-inset-bottom, 0px))' }}
-            >
-              <div className="pointer-events-auto flex h-[50px] w-full max-w-[316px] items-center rounded-full border border-white/14 bg-[#0d0d0f]/92 p-1 shadow-[0_12px_32px_-12px_rgb(0_0_0/0.75)] backdrop-blur-2xl">
-                <GlassTabs
-                  aria-label="App sections"
-                  size="sm"
-                  value={activeTab}
-                  onValueChange={onTabChange}
-                  highlightClassName="bg-[#202024] shadow-sm"
-                  className="h-full w-full bg-transparent! [&_[role=radio]]:min-h-[40px] [&_[role=radio]]:h-[40px] [&_[role=radio]]:min-w-0 [&_[role=radio]]:flex-1 [&_[role=radio]]:px-1.5 [&_[role=radio]]:text-[12px] [&_[role=radio]]:font-semibold [&_[role=radio]]:gap-1.5"
-                  options={tabOptions}
-                />
-              </div>
-            </nav>
-          </div>
-
-          {overlays}
+          {!gateScreen && overlays}
         </div>
       </div>
 

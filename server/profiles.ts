@@ -10,7 +10,7 @@ import type {
   UserProfile,
 } from "../shared/types.js";
 import type { AuthService, UserRecord } from "./auth.js";
-import { normalizeHandle } from "./auth.js";
+import { normalizeHandle, SEEDED_AVATARS_BY_HANDLE } from "./auth.js";
 import { encodeBase58 } from "./base58.js";
 import type { FeedService } from "./feed.js";
 import { IQ_CODE_IN_PROGRAM_ID, StewardPolicyEngine } from "./steward.js";
@@ -31,12 +31,57 @@ interface StoredProfileRecord {
   location: string;
   website: string;
   avatarHue: number;
+  avatarUrl?: string;
   joinedAt: string;
   baseFollowersCount: number;
   baseFollowingCount: number;
   verifiedPermanent: boolean;
   profileTxSignature: string;
   walletAddress: string;
+}
+
+const MAX_AVATAR_DATA_BYTES = 280 * 1024;
+const SAFE_RELATIVE_AVATAR_RE = /^\/avatars\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\.(webp|png|jpg|jpeg)$/i;
+const SAFE_DATA_IMAGE_AVATAR_RE = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i;
+
+export function validateAvatarUrl(
+  raw: unknown,
+): { ok: true; value: string | undefined } | { ok: false; error: string } {
+  if (raw === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof raw !== "string") {
+    return { ok: false, error: "Profile picture must be a valid image URL or base64 image." };
+  }
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return { ok: true, value: "" };
+  }
+  if (trimmed.includes("..")) {
+    return { ok: false, error: "Invalid profile picture path." };
+  }
+  if (SAFE_RELATIVE_AVATAR_RE.test(trimmed)) {
+    return { ok: true, value: trimmed };
+  }
+  if (trimmed.length > 400_000) {
+    return { ok: false, error: "Profile picture exceeds the 280 KB size limit." };
+  }
+  const dataMatch = trimmed.match(SAFE_DATA_IMAGE_AVATAR_RE);
+  if (dataMatch) {
+    const b64 = dataMatch[2];
+    const decoded = Buffer.from(b64, "base64");
+    if (decoded.length === 0) {
+      return { ok: false, error: "Profile picture data is empty." };
+    }
+    if (decoded.length > MAX_AVATAR_DATA_BYTES) {
+      return { ok: false, error: "Profile picture exceeds the 280 KB size limit." };
+    }
+    return { ok: true, value: trimmed };
+  }
+  return {
+    ok: false,
+    error: "Profile picture must be a local /avatars/ asset or a PNG, JPEG, or WebP data image up to 280 KB.",
+  };
 }
 
 interface PersistedProfilesFile {
@@ -80,6 +125,7 @@ const SEEDED_PROFILES: StoredProfileRecord[] = [
     location: "San Francisco, CA",
     website: "https://solanainternet.com",
     avatarHue: 205,
+    avatarUrl: SEEDED_AVATARS_BY_HANDLE["@zo"],
     joinedAt: "2026-08-14T18:00:00.000Z",
     baseFollowersCount: 1284,
     baseFollowingCount: 94,
@@ -95,6 +141,7 @@ const SEEDED_PROFILES: StoredProfileRecord[] = [
     location: "Brooklyn, NY",
     website: "",
     avatarHue: 158,
+    avatarUrl: SEEDED_AVATARS_BY_HANDLE["@alex"],
     joinedAt: "2026-09-02T14:20:00.000Z",
     baseFollowersCount: 318,
     baseFollowingCount: 142,
@@ -110,6 +157,7 @@ const SEEDED_PROFILES: StoredProfileRecord[] = [
     location: "Worldwide",
     website: "https://gateway.solanainternet.com",
     avatarHue: 275,
+    avatarUrl: SEEDED_AVATARS_BY_HANDLE["@blockchan"],
     joinedAt: "2026-07-28T09:00:00.000Z",
     baseFollowersCount: 2410,
     baseFollowingCount: 38,
@@ -125,6 +173,7 @@ const SEEDED_PROFILES: StoredProfileRecord[] = [
     location: "Los Angeles, CA",
     website: "",
     avatarHue: 332,
+    avatarUrl: SEEDED_AVATARS_BY_HANDLE["@mia"],
     joinedAt: "2026-10-11T21:15:00.000Z",
     baseFollowersCount: 512,
     baseFollowingCount: 186,
@@ -140,6 +189,7 @@ const SEEDED_PROFILES: StoredProfileRecord[] = [
     location: "Seattle, WA",
     website: "",
     avatarHue: 42,
+    avatarUrl: SEEDED_AVATARS_BY_HANDLE["@kai"],
     joinedAt: "2026-10-29T16:40:00.000Z",
     baseFollowersCount: 274,
     baseFollowingCount: 121,
@@ -183,7 +233,22 @@ export class ProfileService {
       if (parsed.profiles && typeof parsed.profiles === "object") {
         for (const [key, rec] of Object.entries(parsed.profiles)) {
           if (rec && typeof rec.handle === "string") {
-            this.profilesByHandle.set(key.toLowerCase(), rec);
+            const lowerKey = key.toLowerCase();
+            const hydrated: StoredProfileRecord = {
+              ...rec,
+              avatarUrl:
+                rec.avatarUrl !== undefined
+                  ? rec.avatarUrl
+                  : SEEDED_AVATARS_BY_HANDLE[lowerKey],
+            };
+            this.profilesByHandle.set(lowerKey, hydrated);
+            this.feed.syncUserDisplay(
+              hydrated.handle,
+              hydrated.displayName,
+              hydrated.avatarHue,
+              hydrated.avatarUrl || null,
+              false,
+            );
           }
         }
       }
@@ -229,6 +294,11 @@ export class ProfileService {
         existing.walletAddress = vault.solanaAddress;
         this.persistToDisk();
       }
+      if (existing.avatarUrl !== undefined) {
+        this.auth.updateUserProfileMeta(user.userId, {
+          avatarUrl: existing.avatarUrl || null,
+        });
+      }
       return existing;
     }
 
@@ -239,6 +309,7 @@ export class ProfileService {
       location: "",
       website: "",
       avatarHue: user.avatarHue,
+      ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
       joinedAt: user.createdAt,
       baseFollowersCount: 1,
       baseFollowingCount: 2,
@@ -249,6 +320,21 @@ export class ProfileService {
     this.profilesByHandle.set(key, created);
     this.persistToDisk();
     return created;
+  }
+
+  public getAvatarUrlForHandle(handleRaw: string): string | undefined {
+    const normalized = normalizeHandle(handleRaw);
+    if (!normalized) return undefined;
+    const key = normalized.toLowerCase();
+    const rec = this.profilesByHandle.get(key);
+    if (rec) {
+      return rec.avatarUrl || undefined;
+    }
+    const user = this.auth.getUserByHandle(normalized);
+    if (user?.avatarUrl) {
+      return user.avatarUrl;
+    }
+    return SEEDED_AVATARS_BY_HANDLE[key];
   }
 
   private countDynamicFollowers(targetHandleLower: string): number {
@@ -282,6 +368,7 @@ export class ProfileService {
       location: rec.location,
       website: rec.website,
       avatarHue: rec.avatarHue,
+      ...(rec.avatarUrl ? { avatarUrl: rec.avatarUrl } : {}),
       joinedAt: rec.joinedAt,
       followersCount: rec.baseFollowersCount + this.countDynamicFollowers(key),
       followingCount: rec.baseFollowingCount + this.countDynamicFollowing(key),
@@ -311,17 +398,21 @@ export class ProfileService {
     }
     if (!rec) return null;
 
+    const isOwnProfile = Boolean(viewer && viewer.handle.toLowerCase() === key);
     const { posts, mediaPosts, likedPosts } = await this.feed.getPostsForProfile(
       rec.handle,
       viewer,
       registeredUser?.userId || null,
+      isOwnProfile,
     );
 
+    const profile = this.toPublicProfile(rec, posts.length, viewer);
     return {
-      profile: this.toPublicProfile(rec, posts.length, viewer),
+      profile,
       posts,
       mediaPosts,
-      likedPosts,
+      likedPosts: profile.isOwnProfile ? likedPosts : [],
+      likesPrivate: true,
     };
   }
 
@@ -354,6 +445,16 @@ export class ProfileService {
         ? Math.abs(Math.round(input.avatarHue)) % 360
         : rec.avatarHue;
 
+    const avatarCheck = validateAvatarUrl(input.avatarUrl);
+    if (!avatarCheck.ok) {
+      return { ok: false, statusCode: 400, error: avatarCheck.error };
+    }
+    const nextAvatarUrl =
+      input.avatarUrl !== undefined ? (avatarCheck.value ?? "") : (rec.avatarUrl ?? "");
+    const avatarUrlHash = nextAvatarUrl
+      ? crypto.createHash("sha256").update(nextAvatarUrl, "utf8").digest("hex")
+      : "";
+
     const canonicalProfilePayload = JSON.stringify({
       type: "iq-profile-v1",
       handle: user.handle,
@@ -362,6 +463,7 @@ export class ProfileService {
       location: nextLocation,
       website: nextWebsite,
       avatarHue: nextHue,
+      avatarUrlHash,
       updatedAt: new Date().toISOString(),
     });
     const payloadHash = crypto
@@ -397,6 +499,7 @@ export class ProfileService {
     rec.location = nextLocation;
     rec.website = nextWebsite;
     rec.avatarHue = nextHue;
+    rec.avatarUrl = nextAvatarUrl;
     rec.profileTxSignature = profileTxSignature;
     if (vault) {
       rec.walletAddress = vault.solanaAddress;
@@ -406,8 +509,14 @@ export class ProfileService {
     this.auth.updateUserProfileMeta(user.userId, {
       displayName: nextDisplayName,
       avatarHue: nextHue,
+      avatarUrl: nextAvatarUrl || null,
     });
-    this.feed.syncUserDisplay(user.handle, nextDisplayName, nextHue);
+    this.feed.syncUserDisplay(
+      user.handle,
+      nextDisplayName,
+      nextHue,
+      nextAvatarUrl || null,
+    );
     this.persistToDisk();
 
     const { posts } = await this.feed.getPostsForProfile(user.handle, user, user.userId);

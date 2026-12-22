@@ -29,6 +29,7 @@ import type {
   EncryptedKeyBackup,
   StewardEvaluateResponse,
 } from '@/lib/types'
+import { UserAvatar } from './UserAvatar'
 
 interface SettingsDialogProps {
   open: boolean
@@ -182,12 +183,12 @@ export function SettingsDialog({
                 {session ? (
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        aria-hidden="true"
-                        className="flex size-10 shrink-0 items-center justify-center rounded-full bg-neutral-900 text-[14px] font-semibold text-white dark:bg-white dark:text-neutral-950"
-                      >
-                        {session.handle.replace('@', '').slice(0, 1).toUpperCase()}
-                      </span>
+                      <UserAvatar
+                        src={session.avatarUrl}
+                        name={session.displayName}
+                        size="md"
+                        className="size-10 text-[14px]"
+                      />
                       <div className="min-w-0">
                         <p className="truncate text-[15px] font-bold">{session.displayName}</p>
                         <p className="truncate text-[12px] opacity-70">

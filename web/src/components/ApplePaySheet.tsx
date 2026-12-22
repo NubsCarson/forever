@@ -181,7 +181,7 @@ export function ApplePaySheet({
 
         <GlassDialogDescription className="mt-0 text-[12px] leading-snug opacity-70">
           {sheetTab === 'plans'
-            ? 'Prepaid monthly plans with permanent saves and private chats. Cancel anytime.'
+            ? 'Prepaid monthly plans with posts, private chats, and Vault. Cancel anytime.'
             : `One-time credits that never expire. Current balance: ${extraCreditsDisplay}.`}
         </GlassDialogDescription>
 

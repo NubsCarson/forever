@@ -186,7 +186,8 @@ describe("Comments, On-Chain Profiles & Instant HTTP 206 Video Streaming", () =>
       assert.ok(zoDetail.profile.profileTxSignature.length >= 32);
       assert.ok(zoDetail.profile.walletAddress.length >= 32);
       assert.ok(zoDetail.posts.length >= 1);
-      assert.ok(zoDetail.likedPosts.length >= 1);
+      assert.equal(zoDetail.likesPrivate, true);
+      assert.equal(zoDetail.likedPosts.length, 0);
       assert.equal(zoDetail.profile.isOwnProfile, false);
       assert.equal(zoDetail.profile.isFollowing, false);
       const initialZoFollowers = zoDetail.profile.followersCount;
@@ -228,6 +229,26 @@ describe("Comments, On-Chain Profiles & Instant HTTP 206 Video Streaming", () =>
       }).then((r) => r.json() as Promise<ProfileDetailResponse>);
       assert.equal(ownBefore.profile.isOwnProfile, true);
       assert.equal(ownBefore.profile.handle, "@soren");
+      assert.equal(ownBefore.likesPrivate, true);
+
+      // Liking a post appears in owner's own likedPosts, while non-owners still see []
+      const likeRes = await fetch(`${base}/api/feed/feed_curated_blockchan_welcome/like`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${login.token}` },
+      });
+      assert.equal(likeRes.status, 200);
+
+      const ownWithLikes = await fetch(`${base}/api/profiles/soren`, {
+        headers: { Authorization: `Bearer ${login.token}` },
+      }).then((r) => r.json() as Promise<ProfileDetailResponse>);
+      assert.equal(ownWithLikes.likesPrivate, true);
+      assert.ok(ownWithLikes.likedPosts.some((p) => p.id === "feed_curated_blockchan_welcome"));
+
+      const guestViewingSoren = await fetch(`${base}/api/profiles/soren`).then(
+        (r) => r.json() as Promise<ProfileDetailResponse>,
+      );
+      assert.equal(guestViewingSoren.likesPrivate, true);
+      assert.equal(guestViewingSoren.likedPosts.length, 0);
 
       const putRes = await fetch(`${base}/api/profiles/me`, {
         method: "PUT",

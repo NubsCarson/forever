@@ -7,6 +7,7 @@ import {
   GlassDialogTitle,
 } from '@/components/liquid-glass/glass-dialog'
 import type { AuthSessionView, FeedTag } from '@/lib/types'
+import { UserAvatar } from './UserAvatar'
 
 interface ComposeSheetProps {
   open: boolean
@@ -75,18 +76,17 @@ export function ComposeSheet({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span
-              aria-hidden="true"
-              className="flex size-8 shrink-0 items-center justify-center rounded-full bg-neutral-950 text-[12px] font-semibold text-white dark:bg-white dark:text-neutral-950"
-            >
-              {session ? session.handle.replace('@', '').slice(0, 1).toUpperCase() : 'F'}
-            </span>
+            <UserAvatar
+              src={session?.avatarUrl}
+              name={session?.displayName ?? 'Forever'}
+              size="sm"
+            />
             <div className="min-w-0">
               <GlassDialogTitle className="text-[16px] leading-tight font-semibold tracking-tight">
                 New Post
               </GlassDialogTitle>
               <GlassDialogDescription className="mt-0 text-[12px] leading-tight opacity-65">
-                {usageCaption ?? (isSubscribed ? 'Saved permanently' : 'Monthly pass required to post')}
+                {usageCaption ?? (isSubscribed ? 'Share to your feed' : 'Monthly pass required to post')}
               </GlassDialogDescription>
             </div>
           </div>
@@ -104,7 +104,7 @@ export function ComposeSheet({
         <form onSubmit={handleSubmit} className="flex flex-col gap-3">
           <div>
             <label htmlFor={composerId} className="visually-hidden">
-              Write a permanent post
+              Write a post
             </label>
             <textarea
               id={composerId}

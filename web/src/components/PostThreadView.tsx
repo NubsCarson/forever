@@ -1,8 +1,21 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { ArrowUp, ChevronLeft, Film, Heart, Play, Share } from 'lucide-react'
+import { ArrowUp, ChevronLeft, Film, Heart, Play, Share, Zap } from 'lucide-react'
 import { ApiError, createPostComment, fetchPostComments } from '@/lib/api'
-import type { AuthSessionView, BillingUsageResponse, FeedComment, FeedPost } from '@/lib/types'
-import { formatRelativeTime } from './PostCard'
+import type {
+  AuthSessionView,
+  BillingUsageResponse,
+  BoostAmountCents,
+  FeedComment,
+  FeedPost,
+} from '@/lib/types'
+import { formatCentsUsd, formatRelativeTime } from './PostCard'
+import { UserAvatar } from './UserAvatar'
+
+const BOOST_OPTIONS: readonly { label: string; cents: BoostAmountCents }[] = [
+  { label: '$0.25', cents: 25 },
+  { label: '$1', cents: 100 },
+  { label: '$5', cents: 500 },
+]
 
 interface PostThreadViewProps {
   postId: string
@@ -12,6 +25,7 @@ interface PostThreadViewProps {
   onBack: () => void
   onOpenProfile: (handle: string) => void
   onLike: (postId: string) => Promise<void>
+  onBoost?: (postId: string, amountCents: BoostAmountCents) => Promise<void>
   onShare: (post: FeedPost) => void
   onCommentCreated: (postId: string, commentsCount: number, usage: BillingUsageResponse) => void
   onNeedAuth: () => void
@@ -36,6 +50,7 @@ export function PostThreadView({
   onBack,
   onOpenProfile,
   onLike,
+  onBoost,
   onShare,
   onCommentCreated,
   onNeedAuth,
@@ -46,6 +61,8 @@ export function PostThreadView({
   const [comments, setComments] = useState<FeedComment[]>([])
   const [loading, setLoading] = useState(true)
   const [playingVideo, setPlayingVideo] = useState(false)
+  const [boostMenuOpen, setBoostMenuOpen] = useState(false)
+  const [boosting, setBoosting] = useState(false)
   const [draft, setDraft] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -59,6 +76,8 @@ export function PostThreadView({
               ...prev,
               likesCount: initialPost.likesCount,
               likedByMe: initialPost.likedByMe,
+              boostsCount: Math.max(prev.boostsCount, initialPost.boostsCount),
+              boostedCents: Math.max(prev.boostedCents, initialPost.boostedCents),
               commentsCount: Math.max(prev.commentsCount, initialPost.commentsCount),
             }
           : initialPost,
@@ -71,6 +90,7 @@ export function PostThreadView({
     setLoading(true)
     setError(null)
     setPlayingVideo(false)
+    setBoostMenuOpen(false)
     void fetchPostComments(postId)
       .then((res) => {
         if (!active) return
@@ -88,6 +108,28 @@ export function PostThreadView({
       active = false
     }
   }, [postId])
+
+  const handleSelectBoost = async (amountCents: BoostAmountCents) => {
+    if (!activePost || !onBoost || boosting) return
+    setBoosting(true)
+    try {
+      await onBoost(activePost.id, amountCents)
+      setPost((prev) =>
+        prev
+          ? {
+              ...prev,
+              boostsCount: prev.boostsCount + 1,
+              boostedCents: prev.boostedCents + amountCents,
+            }
+          : prev,
+      )
+      setBoostMenuOpen(false)
+    } catch {
+      setBoostMenuOpen(false)
+    } finally {
+      setBoosting(false)
+    }
+  }
 
   const handleSubmitReply = async (event: FormEvent) => {
     event.preventDefault()
@@ -176,9 +218,14 @@ export function PostThreadView({
                   type="button"
                   onClick={() => onOpenProfile(activePost.authorHandle)}
                   aria-label={`View profile for ${activePost.authorName}`}
-                  className="flex size-10 shrink-0 items-center justify-center rounded-full border border-white/12 bg-[#161618] text-[14px] font-semibold text-white transition-colors hover:border-white/25"
+                  className="shrink-0 rounded-full transition-opacity hover:opacity-85"
                 >
-                  {activePost.authorName.slice(0, 1).toUpperCase()}
+                  <UserAvatar
+                    src={activePost.avatarUrl}
+                    name={activePost.authorName}
+                    size="md"
+                    className="size-10 text-[14px]"
+                  />
                 </button>
                 <div className="min-w-0">
                   <button
@@ -270,8 +317,8 @@ export function PostThreadView({
               </p>
 
               {/* Stats & action bar */}
-              <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
-                <div className="flex items-center gap-3 text-[13px] text-[#8e8e98] tabular-nums">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+                <div className="flex items-center gap-2.5 text-[13px] text-[#8e8e98] tabular-nums">
                   <span>
                     <strong className="font-semibold text-white">{comments.length}</strong>{' '}
                     {comments.length === 1 ? 'Reply' : 'Replies'}
@@ -281,9 +328,60 @@ export function PostThreadView({
                     <strong className="font-semibold text-white">{activePost.likesCount}</strong>{' '}
                     {activePost.likesCount === 1 ? 'Like' : 'Likes'}
                   </span>
+                  {activePost.boostedCents > 0 && (
+                    <>
+                      <span>·</span>
+                      <span className="text-amber-300">
+                        <strong className="font-semibold">
+                          {formatCentsUsd(activePost.boostedCents)}
+                        </strong>{' '}
+                        Boosted
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1">
+                  {!activePost.isOwnPost && onBoost && (
+                    <div className="inline-flex items-center">
+                      {boostMenuOpen && (
+                        <div
+                          role="group"
+                          aria-label="Boost amount"
+                          className="mr-1 inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-[#121214]/98 p-0.5 shadow-lg"
+                        >
+                          {BOOST_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.cents}
+                              type="button"
+                              disabled={boosting}
+                              onClick={() => void handleSelectBoost(opt.cents)}
+                              className="rounded-full px-2 py-1 text-[11px] font-semibold text-white tabular-nums transition-colors hover:bg-white hover:text-black disabled:opacity-45"
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        aria-expanded={boostMenuOpen}
+                        aria-label="Boost post"
+                        onClick={() => setBoostMenuOpen((prev) => !prev)}
+                        className={`inline-flex size-9 items-center justify-center rounded-full transition-colors ${
+                          activePost.boostedCents > 0 || boostMenuOpen
+                            ? 'text-amber-300 hover:bg-amber-400/10'
+                            : 'text-[#8e8e98] hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        <Zap
+                          className={`size-[17px] ${activePost.boostedCents > 0 ? 'fill-current' : ''}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => void onLike(activePost.id)}
@@ -339,9 +437,9 @@ export function PostThreadView({
                       type="button"
                       onClick={() => onOpenProfile(comment.authorHandle)}
                       aria-label={`View profile for ${comment.authorName}`}
-                      className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-[#161618] text-[12px] font-semibold text-white transition-colors hover:border-white/25"
+                      className="mt-0.5 shrink-0 rounded-full transition-opacity hover:opacity-85"
                     >
-                      {comment.authorName.slice(0, 1).toUpperCase()}
+                      <UserAvatar src={comment.avatarUrl} name={comment.authorName} size="sm" />
                     </button>
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 items-baseline gap-1.5">

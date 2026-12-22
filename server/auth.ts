@@ -14,6 +14,14 @@ import { GaslessSponsorRelayer } from "./relayer.js";
 
 export const SESSION_COOKIE_NAME = "iq_pass_session";
 
+export const SEEDED_AVATARS_BY_HANDLE: Record<string, string> = {
+  "@zo": "/avatars/zo.webp",
+  "@mia": "/avatars/mia.webp",
+  "@kai": "/avatars/kai.webp",
+  "@alex": "/avatars/alex.webp",
+  "@blockchan": "/avatars/blockchan.webp",
+};
+
 export interface UserRecord {
   userId: string;
   handle: string;
@@ -21,6 +29,7 @@ export interface UserRecord {
   provider: AuthProvider;
   email?: string;
   avatarHue: number;
+  avatarUrl?: string;
   deviceDmPublicKeyHex: string | null;
   createdAt: string;
 }
@@ -160,6 +169,7 @@ export class AuthService {
         provider,
         email: typeof req.email === "string" ? req.email.trim().slice(0, 120) : undefined,
         avatarHue: hashToHue(handle),
+        avatarUrl: SEEDED_AVATARS_BY_HANDLE[handle.toLowerCase()],
         deviceDmPublicKeyHex: req.dmPublicKeyHex ? req.dmPublicKeyHex.toLowerCase() : null,
         createdAt: new Date().toISOString(),
       };
@@ -223,7 +233,7 @@ export class AuthService {
 
   public updateUserProfileMeta(
     userId: string,
-    patch: { displayName?: string; avatarHue?: number },
+    patch: { displayName?: string; avatarHue?: number; avatarUrl?: string | null },
   ): UserRecord | null {
     const user = this.usersById.get(userId);
     if (!user) return null;
@@ -237,6 +247,9 @@ export class AuthService {
       patch.avatarHue <= 360
     ) {
       user.avatarHue = Math.round(patch.avatarHue) % 360;
+    }
+    if (patch.avatarUrl !== undefined) {
+      user.avatarUrl = patch.avatarUrl ? patch.avatarUrl : undefined;
     }
     return user;
   }
@@ -257,6 +270,7 @@ export class AuthService {
       displayName: user.displayName,
       provider: user.provider,
       avatarHue: user.avatarHue,
+      ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
       dmPublicKeyHex: this.getEffectiveDmPublicKeyHex(user),
       deviceKeyRegistered: Boolean(user.deviceDmPublicKeyHex),
       planId: usage.planId,
