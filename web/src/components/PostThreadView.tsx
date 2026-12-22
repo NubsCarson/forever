@@ -432,12 +432,12 @@ export function PostThreadView({
             ) : (
               <ul role="list" className="divide-y divide-white/[0.08]">
                 {comments.map((comment) => (
-                  <li key={comment.id} className="flex gap-3 px-4 py-3">
+                  <li key={comment.id} className="flex items-start gap-3 px-4 py-3">
                     <button
                       type="button"
                       onClick={() => onOpenProfile(comment.authorHandle)}
                       aria-label={`View profile for ${comment.authorName}`}
-                      className="mt-0.5 shrink-0 rounded-full transition-opacity hover:opacity-85"
+                      className="mt-0.5 shrink-0 self-start rounded-full transition-opacity hover:opacity-85"
                     >
                       <UserAvatar src={comment.avatarUrl} name={comment.authorName} size="sm" />
                     </button>

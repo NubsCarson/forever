@@ -62,7 +62,7 @@ export function PostCard({
   }
 
   return (
-    <article className="flex gap-3 px-3.5 py-3 transition-colors hover:bg-white/[0.02]">
+    <article className="flex items-start gap-3 px-3.5 py-3 transition-colors hover:bg-white/[0.02]">
       <button
         type="button"
         onClick={(e) => {
@@ -70,7 +70,7 @@ export function PostCard({
           onOpenProfile(post.authorHandle)
         }}
         aria-label={`View profile for ${post.authorName}`}
-        className="mt-0.5 shrink-0 rounded-full transition-opacity hover:opacity-85"
+        className="mt-0.5 shrink-0 self-start rounded-full transition-opacity hover:opacity-85"
       >
         <UserAvatar src={post.avatarUrl} name={post.authorName} size="md" />
       </button>
