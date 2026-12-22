@@ -36,7 +36,7 @@ export type {
   WatchVideo,
 } from '@shared/types'
 
-export type TabId = 'feed' | 'chat' | 'vault'
+export type TabId = 'feed' | 'chat' | 'vault' | 'profile'
 
 export interface DecryptedChatMessage {
   record: import('@shared/types').ChatMessageRecord

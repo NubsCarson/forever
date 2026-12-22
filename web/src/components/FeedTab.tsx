@@ -36,11 +36,12 @@ export function FeedTab({
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col pb-24 @[44rem]:border-x @[44rem]:border-white/10">
-      {/* Flush full-width 2-tab X/Threads header: For You | Media */}
+      {/* Flush full-width 2-tab X/Threads top strip starting at y=0 */}
       <div
         role="tablist"
         aria-label="Feed timeline"
         className="sticky top-0 z-10 grid w-full grid-cols-2 border-b border-white/10 bg-black/88 backdrop-blur-xl"
+        style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
       >
         {(
           [

@@ -11,6 +11,7 @@ import {
 import { fetchProfile, toggleFollowProfile } from '@/lib/api'
 import type {
   AuthSessionView,
+  BillingUsageResponse,
   FeedPost,
   ProfileDetailResponse,
   UserProfile,
@@ -22,13 +23,16 @@ type ProfileTab = 'posts' | 'media' | 'likes'
 interface ProfileViewProps {
   handle: string
   refreshKey?: number
+  embedded?: boolean
   session: AuthSessionView | null
-  onBack: () => void
+  usage?: BillingUsageResponse | null
+  onBack?: () => void
   onOpenPost: (postId: string) => void
   onOpenProfile: (handle: string) => void
   onMessageUser: (handle: string) => void
   onOpenEditProfile: (profile: UserProfile) => void
   onOpenSettings: () => void
+  onOpenApplePay?: (tab?: 'plans' | 'credits') => void
   onLike: (postId: string) => Promise<void>
   onShare: (post: FeedPost) => void
   onNeedAuth: () => void
@@ -46,13 +50,16 @@ function displayWebsite(url: string): string {
 export function ProfileView({
   handle,
   refreshKey = 0,
+  embedded = false,
   session,
+  usage = null,
   onBack,
   onOpenPost,
   onOpenProfile,
   onMessageUser,
   onOpenEditProfile,
   onOpenSettings,
+  onOpenApplePay,
   onLike,
   onShare,
   onNeedAuth,
@@ -147,46 +154,52 @@ export function ProfileView({
   return (
     <section
       aria-label={`Profile ${profile?.handle ?? handle}`}
-      data-profile-fullscreen="true"
-      className="absolute inset-0 z-40 flex flex-col bg-black text-[#f5f5f7]"
+      data-profile-fullscreen={embedded ? undefined : 'true'}
+      className={
+        embedded
+          ? 'mx-auto flex w-full max-w-2xl flex-col bg-black pb-24 text-[#f5f5f7] @[44rem]:border-x @[44rem]:border-white/10'
+          : 'absolute inset-0 z-40 flex flex-col bg-black text-[#f5f5f7]'
+      }
     >
-      {/* Slim native iOS header */}
-      <header
-        className="shrink-0 border-b border-white/10 bg-black/90 backdrop-blur-xl"
-        style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
-      >
-        <div className="flex h-12 items-center justify-between gap-2 px-2">
-          <div className="flex min-w-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={onBack}
-              aria-label="Back"
-              className="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-[#2997ff] transition-colors hover:bg-white/[0.06]"
-            >
-              <ChevronLeft className="size-5 stroke-[2.2]" aria-hidden="true" />
-            </button>
-            <h2 className="truncate text-[15px] font-semibold tracking-tight text-white">
-              {profile?.handle ?? (handle.startsWith('@') ? handle : `@${handle}`)}
-            </h2>
+      {/* Slim native iOS header (only when pushed as a full-screen overlay) */}
+      {!embedded && (
+        <header
+          className="shrink-0 border-b border-white/10 bg-black/90 backdrop-blur-xl"
+          style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
+        >
+          <div className="flex h-12 items-center justify-between gap-2 px-2">
+            <div className="flex min-w-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label="Back"
+                className="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-[#2997ff] transition-colors hover:bg-white/[0.06]"
+              >
+                <ChevronLeft className="size-5 stroke-[2.2]" aria-hidden="true" />
+              </button>
+              <h2 className="truncate text-[15px] font-semibold tracking-tight text-white">
+                {profile?.handle ?? (handle.startsWith('@') ? handle : `@${handle}`)}
+              </h2>
+            </div>
+
+            {profile?.isOwnProfile && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                aria-label="Open Settings"
+                className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/[0.08] hover:text-white"
+              >
+                <Settings className="size-[18px]" aria-hidden="true" />
+              </button>
+            )}
           </div>
+        </header>
+      )}
 
-          {profile?.isOwnProfile && (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              aria-label="Open Settings"
-              className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/[0.08] hover:text-white"
-            >
-              <Settings className="size-[18px]" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      </header>
-
-      <div className="forever-scroller min-h-0 flex-1 overflow-y-auto pb-8">
+      <div className={embedded ? 'flex flex-col' : 'forever-scroller min-h-0 flex-1 overflow-y-auto pb-8'}>
         {loading && !profile ? (
           <div className="space-y-4">
-            <div className="h-20 w-full animate-pulse bg-[#121214]" />
+            <div className="h-24 w-full animate-pulse bg-[#121214]" />
             <div className="px-4">
               <div className="-mt-8 size-16 animate-pulse rounded-full border-[3px] border-black bg-[#1c1c20]" />
               <div className="mt-3 h-5 w-36 animate-pulse rounded bg-[#121214]" />
@@ -201,7 +214,25 @@ export function ProfileView({
         ) : (
           <>
             {/* Compact monochrome textured banner */}
-            <div aria-hidden="true" className="profile-banner-texture h-20 w-full border-b border-white/[0.07]" />
+            <div
+              className="profile-banner-texture relative h-24 w-full border-b border-white/[0.07]"
+              style={
+                embedded
+                  ? { paddingTop: 'env(safe-area-inset-top, 0px)' }
+                  : undefined
+              }
+            >
+              {embedded && profile.isOwnProfile && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  aria-label="Open Settings"
+                  className="absolute top-3 right-3 inline-flex size-9 items-center justify-center rounded-full border border-white/14 bg-black/70 text-white/85 backdrop-blur-md transition-colors hover:border-white/30 hover:text-white"
+                >
+                  <Settings className="size-[17px]" aria-hidden="true" />
+                </button>
+              )}
+            </div>
 
             <div className="px-4 pb-3.5">
               {/* Overlapping 64px circular avatar + right-aligned action buttons */}
@@ -216,6 +247,15 @@ export function ProfileView({
                 <div className="flex items-center gap-2 pt-2.5">
                   {profile.isOwnProfile ? (
                     <>
+                      {onOpenApplePay && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenApplePay(usage?.isSubscribed ? 'credits' : 'plans')}
+                          className="inline-flex min-h-[34px] items-center rounded-full border border-white/14 bg-[#0b0b0c] px-3 text-[12px] font-medium text-[#d4d4d8] tabular-nums transition-colors hover:border-white/30 hover:text-white"
+                        >
+                          {usage?.isSubscribed ? `${usage.usagePercent}% used` : 'Subscribe'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onOpenEditProfile(profile)}
@@ -223,13 +263,15 @@ export function ProfileView({
                       >
                         Edit Profile
                       </button>
-                      <button
-                        type="button"
-                        onClick={onOpenSettings}
-                        className="inline-flex min-h-[34px] items-center rounded-full border border-white/14 bg-[#0b0b0c] px-3 text-[13px] font-medium text-white/85 transition-colors hover:border-white/30 hover:text-white"
-                      >
-                        Settings
-                      </button>
+                      {!embedded && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="inline-flex min-h-[34px] items-center rounded-full border border-white/14 bg-[#0b0b0c] px-3 text-[13px] font-medium text-white/85 transition-colors hover:border-white/30 hover:text-white"
+                        >
+                          Settings
+                        </button>
+                      )}
                     </>
                   ) : (
                     <>

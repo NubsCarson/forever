@@ -6,6 +6,7 @@ import { ChatTab } from './components/ChatTab'
 import { ComposeSheet } from './components/ComposeSheet'
 import { EditProfileSheet } from './components/EditProfileSheet'
 import { FeedTab } from './components/FeedTab'
+import { AppleLogoIcon, ForeverBrandMark } from './components/Icons'
 import { OnboardingDialog } from './components/OnboardingDialog'
 import { PostThreadView } from './components/PostThreadView'
 import { ProfileView } from './components/ProfileView'
@@ -62,6 +63,7 @@ const TAB_DOC_TITLES: Record<TabId, string> = {
   feed: 'Feed | Forever',
   chat: 'Chat | Forever',
   vault: 'Vault | Forever',
+  profile: 'Profile | Forever',
 }
 
 type NavOverlay =
@@ -78,6 +80,7 @@ export function App() {
   )
 
   const [navStack, setNavStack] = useState<NavOverlay[]>([])
+  const [scrollToTopSignal, setScrollToTopSignal] = useState(0)
   const [profileRefreshKey, setProfileRefreshKey] = useState(0)
   const [editingProfile, setEditingProfile] = useState<UserProfile | null>(null)
   const [editProfileOpen, setEditProfileOpen] = useState(false)
@@ -167,10 +170,17 @@ export function App() {
     setNavStack((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev))
   }, [])
 
-  const handleTabChange = useCallback((tab: TabId) => {
-    setNavStack([])
-    setActiveTab(tab)
-  }, [])
+  const handleTabChange = useCallback(
+    (tab: TabId) => {
+      if (tab === activeTab && navStack.length === 0) {
+        setScrollToTopSignal((n) => n + 1)
+        return
+      }
+      setNavStack([])
+      setActiveTab(tab)
+    },
+    [activeTab, navStack.length],
+  )
 
   const openApplePay = useCallback(
     (tab: 'plans' | 'credits' = 'plans') => {
@@ -285,8 +295,6 @@ export function App() {
         setSession(sessionResult.value.session)
         setUsage(sessionResult.value.billing)
         void loadAuthenticatedData(sessionResult.value.session)
-      } else {
-        setOnboardingOpen(true)
       }
 
       // Support shared ?post=<id> deep links cleanly
@@ -355,14 +363,30 @@ export function App() {
   }
 
   const handleLikePost = async (postId: string) => {
-    const res = await toggleFeedLike(postId)
+    // Instant optimistic update for zero-latency native feel
     setPosts((prev) =>
-      prev.map((post) =>
-        post.id === res.id
-          ? { ...post, likesCount: res.likesCount, likedByMe: res.likedByMe }
-          : post,
-      ),
+      prev.map((post) => {
+        if (post.id !== postId) return post
+        const nextLiked = !post.likedByMe
+        return {
+          ...post,
+          likedByMe: nextLiked,
+          likesCount: Math.max(0, post.likesCount + (nextLiked ? 1 : -1)),
+        }
+      }),
     )
+    try {
+      const res = await toggleFeedLike(postId)
+      setPosts((prev) =>
+        prev.map((post) =>
+          post.id === res.id
+            ? { ...post, likesCount: res.likesCount, likedByMe: res.likedByMe }
+            : post,
+        ),
+      )
+    } catch {
+      void refreshFeed()
+    }
   }
 
   const handleSharePost = useCallback(
@@ -628,11 +652,7 @@ export function App() {
         unreadChats={unreadChats}
         hideChromeOnMobile={hideChromeOnMobile}
         hasFullScreenOverlay={topOverlay !== null}
-        onOpenOnboarding={() => setOnboardingOpen(true)}
-        onOpenOwnProfile={() => {
-          if (session) pushProfile(session.handle)
-          else setOnboardingOpen(true)
-        }}
+        scrollToTopSignal={scrollToTopSignal}
         fullScreenView={fullScreenView}
         toastMessage={toastMessage}
         floatingAction={
@@ -729,6 +749,7 @@ export function App() {
             onSelectPeer={setSelectedChatPeer}
             loading={chatLoading}
             onSendMessage={handleSendEncryptedMessage}
+            onStartChatByHandle={handleMessageUser}
             onOpenProfile={pushProfile}
             onNeedAuth={() => setOnboardingOpen(true)}
             onNeedSubscribe={() => openApplePay('plans')}
@@ -748,6 +769,47 @@ export function App() {
             onNeedAuth={() => setOnboardingOpen(true)}
           />
         )}
+
+        {activeTab === 'profile' &&
+          (session ? (
+            <ProfileView
+              handle={session.handle}
+              refreshKey={profileRefreshKey}
+              embedded
+              session={session}
+              usage={usage}
+              onOpenPost={pushPost}
+              onOpenProfile={pushProfile}
+              onMessageUser={(handle) => void handleMessageUser(handle)}
+              onOpenEditProfile={(prof) => {
+                setEditingProfile(prof)
+                setEditProfileOpen(true)
+              }}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenApplePay={openApplePay}
+              onLike={handleLikePost}
+              onShare={handleSharePost}
+              onNeedAuth={() => setOnboardingOpen(true)}
+            />
+          ) : (
+            <div className="mx-auto flex h-full w-full max-w-sm flex-col items-center justify-center px-6 pb-24 text-center">
+              <ForeverBrandMark className="size-11" />
+              <h2 className="mt-4 text-[20px] font-bold tracking-tight text-white">
+                Your permanent profile
+              </h2>
+              <p className="mt-1.5 text-[14px] leading-relaxed text-[#8e8e98]">
+                Claim your on-chain @handle to post, send encrypted messages, and keep files in Vault.
+              </p>
+              <button
+                type="button"
+                onClick={() => setOnboardingOpen(true)}
+                className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white px-5 text-[14px] font-semibold text-black transition-opacity hover:opacity-90"
+              >
+                <AppleLogoIcon className="size-4" />
+                <span>Sign in to Continue</span>
+              </button>
+            </div>
+          ))}
       </AppShell>
     </>
   )

@@ -6,6 +6,7 @@ import {
   MessageCircle,
   Search,
   ShieldCheck,
+  SquarePen,
   X,
 } from 'lucide-react'
 import type {
@@ -25,6 +26,7 @@ interface ChatTabProps {
   onSelectPeer: (handle: string | null) => void
   loading: boolean
   onSendMessage: (peer: ChatContact, plaintext: string) => Promise<void>
+  onStartChatByHandle: (handle: string) => Promise<void>
   onOpenProfile: (handle: string) => void
   onNeedAuth: () => void
   onNeedSubscribe: () => void
@@ -45,6 +47,7 @@ export function ChatTab({
   onSelectPeer,
   loading,
   onSendMessage,
+  onStartChatByHandle,
   onOpenProfile,
   onNeedAuth,
   onNeedSubscribe,
@@ -52,6 +55,9 @@ export function ChatTab({
   const messageInputId = useId()
   const searchInputId = useId()
   const [searchQuery, setSearchQuery] = useState('')
+  const [newChatOpen, setNewChatOpen] = useState(false)
+  const [newHandleInput, setNewHandleInput] = useState('')
+  const [openingNewChat, setOpeningNewChat] = useState(false)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [inspectCiphertext, setInspectCiphertext] = useState(false)
@@ -155,41 +161,113 @@ export function ChatTab({
     }
   }
 
+  const handleStartDirectChat = async (rawHandle: string) => {
+    const clean = rawHandle.trim().replace(/^@+/, '')
+    if (!clean || openingNewChat) return
+    setOpeningNewChat(true)
+    try {
+      await onStartChatByHandle(`@${clean}`)
+      setNewHandleInput('')
+      setNewChatOpen(false)
+    } finally {
+      setOpeningNewChat(false)
+    }
+  }
+
   const renderInbox = () => (
     <section
       aria-label="Messages inbox"
       className="flex h-full min-h-0 flex-col bg-[var(--surface-app)]"
     >
-      {/* Compact native search bar */}
-      <div className="shrink-0 border-b border-white/10 px-3.5 py-2">
-        <div className="relative flex items-center">
-          <Search
-            className="pointer-events-none absolute left-3 size-4 text-[#8e8e98]"
-            aria-hidden="true"
-          />
-          <label htmlFor={searchInputId} className="visually-hidden">
-            Search conversations
-          </label>
-          <input
-            id={searchInputId}
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search"
-            autoComplete="off"
-            className="min-h-[34px] w-full rounded-[11px] bg-[#121214] pr-8 pl-9 text-[14px] text-white placeholder:text-[#8e8e98] focus:outline-none"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear search"
-              className="absolute right-2 inline-flex size-6 items-center justify-center rounded-full text-[#8e8e98] hover:text-white"
-            >
-              <X className="size-3.5" aria-hidden="true" />
-            </button>
-          )}
+      {/* Headerless native search + quick new chat bar at y=0 */}
+      <div
+        className="shrink-0 border-b border-white/10 px-3.5 pb-2"
+        style={{ paddingTop: 'max(0.625rem, env(safe-area-inset-top, 0px))' }}
+      >
+        <div className="flex items-center gap-2">
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <Search
+              className="pointer-events-none absolute left-3 size-4 text-[#8e8e98]"
+              aria-hidden="true"
+            />
+            <label htmlFor={searchInputId} className="visually-hidden">
+              Search conversations
+            </label>
+            <input
+              id={searchInputId}
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search chats"
+              autoComplete="off"
+              className="min-h-[36px] w-full rounded-full bg-[#121214] pr-8 pl-9 text-[14px] text-white placeholder:text-[#8e8e98] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2 inline-flex size-6 items-center justify-center rounded-full text-[#8e8e98] hover:text-white"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setNewChatOpen((prev) => !prev)}
+            aria-expanded={newChatOpen}
+            aria-label="New encrypted chat"
+            className={`inline-flex size-9 shrink-0 items-center justify-center rounded-full border transition-colors ${
+              newChatOpen
+                ? 'border-white/30 bg-white text-black'
+                : 'border-white/12 bg-[#121214] text-white hover:border-white/25'
+            }`}
+          >
+            <SquarePen className="size-4" aria-hidden="true" />
+          </button>
         </div>
+
+        {newChatOpen && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void handleStartDirectChat(newHandleInput)
+            }}
+            className="mt-2 flex flex-col gap-2 rounded-2xl border border-white/10 bg-[#0b0b0c] p-2.5"
+          >
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={newHandleInput}
+                onChange={(e) => setNewHandleInput(e.target.value)}
+                placeholder="Message @handle (e.g. @zo)"
+                autoComplete="off"
+                className="min-h-[34px] min-w-0 flex-1 rounded-full border border-white/10 bg-black px-3 text-[13px] text-white placeholder:text-[#8e8e98] focus:border-white/30 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={openingNewChat || !newHandleInput.trim()}
+                className="inline-flex min-h-[34px] shrink-0 items-center rounded-full bg-white px-3 text-[12px] font-semibold text-black disabled:opacity-35"
+              >
+                Open
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {['@zo', '@mia', '@kai', '@alex'].map((h) => (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => void handleStartDirectChat(h)}
+                  className="rounded-full border border-white/10 bg-[#141417] px-2.5 py-1 text-[11.5px] font-medium text-white/85 hover:border-white/25 hover:text-white"
+                >
+                  {h}
+                </button>
+              ))}
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Edge-to-edge Telegram/iMessage conversation list */}
