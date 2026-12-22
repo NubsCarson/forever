@@ -1,0 +1,23 @@
+services:
+  forever:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-4186}:4186"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "4186"
+      FOREVER_MODE: "${FOREVER_MODE:-local-dry-run}"
+      FOREVER_WRITE_RPM: "${FOREVER_WRITE_RPM:-90}"
+      STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
+      STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+      STEWARD_API_URL: "${STEWARD_API_URL:-}"
+      STEWARD_API_KEY: "${STEWARD_API_KEY:-}"
+      STEWARD_VAULT_SECRET: "${STEWARD_VAULT_SECRET:-}"
+      PRIVY_APP_ID: "${PRIVY_APP_ID:-}"
+      SOLANA_RPC_URL: "${SOLANA_RPC_URL:-}"
+      IQ_GATEWAY_URL: "${IQ_GATEWAY_URL:-https://gateway.solanainternet.com}"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

@@ -1,0 +1,12 @@
+.git
+.gitignore
+node_modules
+web/node_modules
+dist
+web/dist
+data/*
+!data/.gitkeep
+.env
+.env.local
+*.log
+.DS_Store
