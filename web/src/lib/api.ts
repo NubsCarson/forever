@@ -11,15 +11,20 @@ import type {
   EncryptedDmEnvelope,
   EncryptedKeyBackup,
   ExtraCreditPack,
+  FeedComment,
   FeedPost,
   FeedTag,
+  FollowToggleResponse,
   PlanId,
+  ProfileDetailResponse,
+  ProfileUpdateRequest,
   RelayerReceipt,
   StewardAuditEntry,
   StewardEvaluateResponse,
   StewardPolicyConfig,
   SubscriptionPlan,
   TopUpReceipt,
+  UserProfile,
   VaultItem,
   WatchVideo,
 } from './types'
@@ -210,6 +215,54 @@ export async function toggleFeedLike(postId: string): Promise<{
   likedByMe: boolean
 }> {
   return apiRequest(`/api/feed/${encodeURIComponent(postId)}/like`, {
+    method: 'POST',
+  })
+}
+
+export async function fetchPostComments(postId: string): Promise<{
+  post: FeedPost
+  comments: FeedComment[]
+  total: number
+}> {
+  return apiRequest(`/api/feed/${encodeURIComponent(postId)}/comments`)
+}
+
+export async function createPostComment(
+  postId: string,
+  body: string,
+): Promise<{
+  comment: FeedComment
+  commentsCount: number
+  usage: BillingUsageResponse
+  receipt: RelayerReceipt
+}> {
+  return apiRequest(`/api/feed/${encodeURIComponent(postId)}/comments`, {
+    method: 'POST',
+    body: JSON.stringify({ body }),
+  })
+}
+
+export async function fetchProfile(handle: string): Promise<ProfileDetailResponse> {
+  const clean = handle.trim().replace(/^@+/, '')
+  return apiRequest(`/api/profiles/${encodeURIComponent(clean)}`)
+}
+
+export async function updateMyProfile(
+  input: ProfileUpdateRequest,
+): Promise<{
+  profile: UserProfile
+  session: AuthSessionView
+  auditEntry: StewardAuditEntry
+}> {
+  return apiRequest('/api/profiles/me', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function toggleFollowProfile(handle: string): Promise<FollowToggleResponse> {
+  const clean = handle.trim().replace(/^@+/, '')
+  return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/follow`, {
     method: 'POST',
   })
 }

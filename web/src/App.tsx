@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { AppShell } from './components/AppShell'
 import { ApplePaySheet } from './components/ApplePaySheet'
 import { ChatTab } from './components/ChatTab'
 import { ComposeSheet } from './components/ComposeSheet'
+import { EditProfileSheet } from './components/EditProfileSheet'
 import { FeedTab } from './components/FeedTab'
 import { OnboardingDialog } from './components/OnboardingDialog'
+import { PostThreadView } from './components/PostThreadView'
+import { ProfileView } from './components/ProfileView'
 import { SaveVaultSheet } from './components/SaveVaultSheet'
 import { SettingsDialog } from './components/SettingsDialog'
 import { VaultTab } from './components/VaultTab'
@@ -15,11 +18,11 @@ import {
   createSession,
   createVaultItem,
   fetchBillingPlans,
+  fetchChatMessages,
   fetchChatOverview,
   fetchFeed,
   fetchSession,
   fetchVault,
-  fetchWatchVideos,
   logoutSession,
   registerDeviceChatKey,
   sendEncryptedDm,
@@ -27,6 +30,7 @@ import {
   submitCreditTopUp,
   toggleFeedLike,
   updateExtraUsagePreference,
+  updateMyProfile,
 } from './lib/api'
 import {
   decryptMessageOnDevice,
@@ -47,10 +51,11 @@ import type {
   FeedPost,
   FeedTag,
   PlanId,
+  ProfileUpdateRequest,
   SubscriptionPlan,
   TabId,
+  UserProfile,
   VaultItem,
-  WatchVideo,
 } from './lib/types'
 
 const TAB_DOC_TITLES: Record<TabId, string> = {
@@ -59,14 +64,23 @@ const TAB_DOC_TITLES: Record<TabId, string> = {
   vault: 'Vault | Forever',
 }
 
+type NavOverlay =
+  | { kind: 'post'; postId: string }
+  | { kind: 'profile'; handle: string }
+
 export function App() {
-  const { preference, systemScheme, resolved, setPreference, toggleLightDark } = useColorScheme()
+  useColorScheme()
 
   const [activeTab, setActiveTab] = useState<TabId>('feed')
   const [desktopMode, setDesktopMode] = useState<'phone' | 'full'>('phone')
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 900px)').matches : false,
   )
+
+  const [navStack, setNavStack] = useState<NavOverlay[]>([])
+  const [profileRefreshKey, setProfileRefreshKey] = useState(0)
+  const [editingProfile, setEditingProfile] = useState<UserProfile | null>(null)
+  const [editProfileOpen, setEditProfileOpen] = useState(false)
 
   const [session, setSession] = useState<AuthSessionView | null>(null)
   const [usage, setUsage] = useState<BillingUsageResponse | null>(null)
@@ -77,12 +91,11 @@ export function App() {
   const [feedLoading, setFeedLoading] = useState(true)
   const [justSavedPost, setJustSavedPost] = useState(false)
 
-  const [videos, setVideos] = useState<WatchVideo[]>([])
-  const [musicLibraryUrl, setMusicLibraryUrl] = useState('http://127.0.0.1:4185/')
-
   const [contacts, setContacts] = useState<ChatContact[]>([])
   const [conversations, setConversations] = useState<ChatConversationSummary[]>([])
-  const [decryptedByMessageId, setDecryptedByMessageId] = useState<Record<string, DecryptedChatMessage>>({})
+  const [decryptedByMessageId, setDecryptedByMessageId] = useState<
+    Record<string, DecryptedChatMessage>
+  >({})
   const [selectedChatPeer, setSelectedChatPeer] = useState<string | null>(null)
   const [chatLoading, setChatLoading] = useState(false)
 
@@ -97,9 +110,12 @@ export function App() {
   const [saveVaultOpen, setSaveVaultOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [announcement, setAnnouncement] = useState('')
+  const [toastMessage, setToastMessage] = useState<string | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
 
   const inlineDialogs = isDesktopViewport && desktopMode === 'phone'
   const isSubscribed = Boolean(usage?.isSubscribed)
+  const topOverlay = navStack.length > 0 ? navStack[navStack.length - 1] : null
 
   useEffect(() => {
     document.title = TAB_DOC_TITLES[activeTab]
@@ -115,6 +131,45 @@ export function App() {
   const announce = useCallback((text: string) => {
     setAnnouncement('')
     window.setTimeout(() => setAnnouncement(text), 40)
+  }, [])
+
+  const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    setToastMessage(msg)
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null)
+      toastTimerRef.current = null
+    }, 2200)
+  }, [])
+
+  const pushPost = useCallback((postId: string) => {
+    setNavStack((prev) => {
+      const top = prev[prev.length - 1]
+      if (top && top.kind === 'post' && top.postId === postId) return prev
+      return [...prev, { kind: 'post', postId }]
+    })
+  }, [])
+
+  const pushProfile = useCallback((handle: string) => {
+    const normalized = handle.startsWith('@') ? handle : `@${handle}`
+    setNavStack((prev) => {
+      const top = prev[prev.length - 1]
+      if (top && top.kind === 'profile' && top.handle.toLowerCase() === normalized.toLowerCase()) {
+        return prev
+      }
+      return [...prev, { kind: 'profile', handle: normalized }]
+    })
+  }, [])
+
+  const popNav = useCallback(() => {
+    setNavStack((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev))
+  }, [])
+
+  const handleTabChange = useCallback((tab: TabId) => {
+    setNavStack([])
+    setActiveTab(tab)
   }, [])
 
   const openApplePay = useCallback(
@@ -205,11 +260,10 @@ export function App() {
   useEffect(() => {
     let active = true
     const boot = async () => {
-      const [sessionResult, plansResult, feedResult, watchResult] = await Promise.allSettled([
+      const [sessionResult, plansResult, feedResult] = await Promise.allSettled([
         fetchSession(),
         fetchBillingPlans(),
         fetchFeed(),
-        fetchWatchVideos(),
       ])
 
       if (!active) return
@@ -223,19 +277,25 @@ export function App() {
       }
       setFeedLoading(false)
 
-      if (watchResult.status === 'fulfilled') {
-        setVideos(watchResult.value.videos)
-        if (watchResult.value.musicLibraryUrl) {
-          setMusicLibraryUrl(watchResult.value.musicLibraryUrl)
-        }
-      }
-
-      if (sessionResult.status === 'fulfilled' && sessionResult.value.authenticated && sessionResult.value.session) {
+      if (
+        sessionResult.status === 'fulfilled' &&
+        sessionResult.value.authenticated &&
+        sessionResult.value.session
+      ) {
         setSession(sessionResult.value.session)
         setUsage(sessionResult.value.billing)
         void loadAuthenticatedData(sessionResult.value.session)
       } else {
         setOnboardingOpen(true)
+      }
+
+      // Support shared ?post=<id> deep links cleanly
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search)
+        const linkedPost = params.get('post')
+        if (linkedPost) {
+          setNavStack([{ kind: 'post', postId: linkedPost }])
+        }
       }
     }
     void boot()
@@ -258,6 +318,7 @@ export function App() {
     })
     setSession(created.session)
     setUsage(created.billing)
+    setProfileRefreshKey((k) => k + 1)
     announce(`Signed in as ${created.session.handle}`)
     await Promise.all([refreshFeed(), loadAuthenticatedData(created.session)])
   }
@@ -271,6 +332,7 @@ export function App() {
     setDecryptedByMessageId({})
     setSelectedChatPeer(null)
     setVaultItems([])
+    setNavStack([])
     announce('Signed out')
   }
 
@@ -303,6 +365,80 @@ export function App() {
     )
   }
 
+  const handleSharePost = useCallback(
+    (post: FeedPost) => {
+      const shareUrl = `${window.location.origin}/?post=${encodeURIComponent(post.id)}`
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        void navigator.clipboard.writeText(shareUrl).catch(() => {})
+      }
+      showToast('Link copied')
+      announce('Post link copied')
+    },
+    [announce, showToast],
+  )
+
+  const handleCommentCreated = useCallback(
+    (postId: string, commentsCount: number, nextUsage: BillingUsageResponse) => {
+      setUsage(nextUsage)
+      setPosts((prev) =>
+        prev.map((post) => (post.id === postId ? { ...post, commentsCount } : post)),
+      )
+      announce('Reply saved permanently')
+    },
+    [announce],
+  )
+
+  const handleSaveProfile = async (input: ProfileUpdateRequest) => {
+    const res = await updateMyProfile(input)
+    setSession(res.session)
+    setEditingProfile(res.profile)
+    setProfileRefreshKey((k) => k + 1)
+    void refreshFeed()
+    showToast('Profile saved permanently')
+    announce('Profile updated')
+  }
+
+  const handleMessageUser = useCallback(
+    async (handle: string) => {
+      if (!session) {
+        setOnboardingOpen(true)
+        return
+      }
+      const normalized = handle.startsWith('@') ? handle : `@${handle}`
+      try {
+        const res = await fetchChatMessages(normalized)
+        setContacts((prev) => {
+          if (prev.some((c) => c.handle.toLowerCase() === res.peer.handle.toLowerCase())) {
+            return prev
+          }
+          return [res.peer, ...prev]
+        })
+        setConversations((prev) => {
+          const idx = prev.findIndex(
+            (c) => c.peer.handle.toLowerCase() === res.peer.handle.toLowerCase(),
+          )
+          const lastMessageAt =
+            res.messages.length > 0 ? res.messages[res.messages.length - 1].sentAt : null
+          if (idx === -1) {
+            return [{ peer: res.peer, messages: res.messages, lastMessageAt }, ...prev]
+          }
+          const next = [...prev]
+          next[idx] = { peer: res.peer, messages: res.messages, lastMessageAt }
+          return next
+        })
+        if (res.messages.length > 0) {
+          await decryptRecords(res.messages)
+        }
+        setNavStack([])
+        setActiveTab('chat')
+        setSelectedChatPeer(res.peer.handle)
+      } catch {
+        showToast(`Could not open chat with ${normalized}`)
+      }
+    },
+    [decryptRecords, session, showToast],
+  )
+
   const handleSendEncryptedMessage = async (peer: ChatContact, plaintext: string) => {
     const envelope = await encryptMessageForPeer(peer.dmPublicKeyHex, plaintext)
     try {
@@ -317,7 +453,9 @@ export function App() {
       if (res.reply) incoming.push(res.reply)
 
       setConversations((prev) => {
-        const idx = prev.findIndex((c) => c.peer.handle.toLowerCase() === peer.handle.toLowerCase())
+        const idx = prev.findIndex(
+          (c) => c.peer.handle.toLowerCase() === peer.handle.toLowerCase(),
+        )
         if (idx === -1) {
           return [
             {
@@ -435,6 +573,46 @@ export function App() {
       : 'Subscribe to post permanently'
     : undefined
 
+  const activeThreadInitialPost = useMemo(() => {
+    if (topOverlay?.kind !== 'post') return null
+    return posts.find((p) => p.id === topOverlay.postId) ?? null
+  }, [posts, topOverlay])
+
+  const fullScreenView =
+    topOverlay?.kind === 'post' ? (
+      <PostThreadView
+        postId={topOverlay.postId}
+        initialPost={activeThreadInitialPost}
+        session={session}
+        isSubscribed={isSubscribed}
+        onBack={popNav}
+        onOpenProfile={pushProfile}
+        onLike={handleLikePost}
+        onShare={handleSharePost}
+        onCommentCreated={handleCommentCreated}
+        onNeedAuth={() => setOnboardingOpen(true)}
+        onNeedSubscribe={(tab) => openApplePay(tab)}
+      />
+    ) : topOverlay?.kind === 'profile' ? (
+      <ProfileView
+        handle={topOverlay.handle}
+        refreshKey={profileRefreshKey}
+        session={session}
+        onBack={popNav}
+        onOpenPost={pushPost}
+        onOpenProfile={pushProfile}
+        onMessageUser={(handle) => void handleMessageUser(handle)}
+        onOpenEditProfile={(prof) => {
+          setEditingProfile(prof)
+          setEditProfileOpen(true)
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onLike={handleLikePost}
+        onShare={handleSharePost}
+        onNeedAuth={() => setOnboardingOpen(true)}
+      />
+    ) : undefined
+
   return (
     <>
       <div role="status" aria-live="polite" aria-atomic="true" className="visually-hidden">
@@ -443,18 +621,20 @@ export function App() {
 
       <AppShell
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={handleTabChange}
         desktopMode={desktopMode}
         onDesktopModeChange={setDesktopMode}
-        resolvedTheme={resolved}
-        onToggleTheme={toggleLightDark}
         session={session}
-        usage={usage}
         unreadChats={unreadChats}
         hideChromeOnMobile={hideChromeOnMobile}
+        hasFullScreenOverlay={topOverlay !== null}
         onOpenOnboarding={() => setOnboardingOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenUpgrade={openApplePay}
+        onOpenOwnProfile={() => {
+          if (session) pushProfile(session.handle)
+          else setOnboardingOpen(true)
+        }}
+        fullScreenView={fullScreenView}
+        toastMessage={toastMessage}
         floatingAction={
           activeTab === 'feed' ? (
             <button
@@ -464,7 +644,7 @@ export function App() {
                 else setComposeOpen(true)
               }}
               aria-label="New post"
-              className="inline-flex size-[52px] items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--ink-inverse)] shadow-[0_10px_28px_-8px_rgb(0_0_0/0.45)] transition-transform hover:opacity-90 active:scale-95"
+              className="inline-flex size-12 items-center justify-center rounded-full bg-white text-black shadow-[0_10px_28px_-8px_rgb(0_0_0/0.75)] transition-transform hover:opacity-90 active:scale-95"
             >
               <Plus className="size-6 stroke-[2.2]" aria-hidden="true" />
             </button>
@@ -487,6 +667,13 @@ export function App() {
               onOpenChange={setComposeOpen}
               onPublish={handlePublishPost}
               onNeedAuth={() => setOnboardingOpen(true)}
+            />
+            <EditProfileSheet
+              open={editProfileOpen}
+              inline={inlineDialogs}
+              profile={editingProfile}
+              onOpenChange={setEditProfileOpen}
+              onSave={handleSaveProfile}
             />
             <SaveVaultSheet
               open={saveVaultOpen}
@@ -512,9 +699,6 @@ export function App() {
               open={settingsOpen}
               inline={inlineDialogs}
               session={session}
-              themePreference={preference}
-              systemScheme={systemScheme}
-              onThemePreferenceChange={setPreference}
               onSignOut={handleSignOut}
               onOpenOnboarding={() => setOnboardingOpen(true)}
               onOpenChange={setSettingsOpen}
@@ -525,17 +709,12 @@ export function App() {
         {activeTab === 'feed' && (
           <FeedTab
             posts={posts}
-            videos={videos}
-            musicLibraryUrl={musicLibraryUrl}
             loading={feedLoading}
-            session={session}
             justSavedBanner={justSavedPost}
-            onOpenCompose={() => {
-              if (!session) setOnboardingOpen(true)
-              else setComposeOpen(true)
-            }}
+            onOpenPost={pushPost}
+            onOpenProfile={pushProfile}
             onLike={handleLikePost}
-            onRefresh={refreshFeed}
+            onShare={handleSharePost}
           />
         )}
 
@@ -550,6 +729,7 @@ export function App() {
             onSelectPeer={setSelectedChatPeer}
             loading={chatLoading}
             onSendMessage={handleSendEncryptedMessage}
+            onOpenProfile={pushProfile}
             onNeedAuth={() => setOnboardingOpen(true)}
             onNeedSubscribe={() => openApplePay('plans')}
           />
@@ -565,7 +745,6 @@ export function App() {
             onOpenSaveSheet={() => setSaveVaultOpen(true)}
             onOpenApplePay={openApplePay}
             onToggleAutoExtraUsage={handleToggleAutoExtraUsage}
-            onOpenSettings={() => setSettingsOpen(true)}
             onNeedAuth={() => setOnboardingOpen(true)}
           />
         )}

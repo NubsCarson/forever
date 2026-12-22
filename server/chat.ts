@@ -46,6 +46,7 @@ export class ChatService {
   private readonly steward: StewardPolicyEngine;
 
   private readonly demoPeers = new Map<string, DemoPeerAgent>();
+  private readonly communityPeers = new Map<string, DemoPeerAgent>();
   private readonly messagesByThread = new Map<string, ChatMessageRecord[]>();
   private readonly seededKeyFingerprint = new Map<string, string>();
   private readonly peerReplyCounter = new Map<string, number>();
@@ -63,7 +64,10 @@ export class ChatService {
   }
 
   private async initDemoPeers(): Promise<void> {
-    const [zoKeys, alexKeys] = await Promise.all([
+    const [zoKeys, alexKeys, miaKeys, kaiKeys, blockchanKeys] = await Promise.all([
+      generateDeviceX25519Keypair(),
+      generateDeviceX25519Keypair(),
+      generateDeviceX25519Keypair(),
       generateDeviceX25519Keypair(),
       generateDeviceX25519Keypair(),
     ]);
@@ -110,6 +114,64 @@ export class ChatService {
 
     this.demoPeers.set(zo.contact.handle, zo);
     this.demoPeers.set(alex.contact.handle, alex);
+
+    const communitySeeds: DemoPeerAgent[] = [
+      {
+        contact: {
+          handle: "@mia",
+          displayName: "Mia",
+          bio: "Film stills, choreography breakdowns, and late-night camera roll notes",
+          avatarHue: 332,
+          dmPublicKeyHex: miaKeys.publicKeyHex,
+          isDemoPeer: true,
+          online: true,
+        },
+        privateKeySeedHex: miaKeys.privateKeySeedHex,
+        welcomeText: "",
+        replyTemplates: [
+          "Got your encrypted message! Just finished uploading another clip to Feed.",
+          "Decrypted right on my device. Let me know which video you want archived next!",
+        ],
+      },
+      {
+        contact: {
+          handle: "@kai",
+          displayName: "Kai",
+          bio: "Sound design, visual archives, and favorite mixes preserved forever",
+          avatarHue: 42,
+          dmPublicKeyHex: kaiKeys.publicKeyHex,
+          isDemoPeer: true,
+          online: true,
+        },
+        privateKeySeedHex: kaiKeys.privateKeySeedHex,
+        welcomeText: "",
+        replyTemplates: [
+          "Hey! Got your message cleanly end-to-end encrypted.",
+          "Always happy to trade playlists and visual references here.",
+        ],
+      },
+      {
+        contact: {
+          handle: "@blockchan",
+          displayName: "BlockChan Archive",
+          bio: "Curated music videos, classic screenings, and permanent community threads",
+          avatarHue: 275,
+          dmPublicKeyHex: blockchanKeys.publicKeyHex,
+          isDemoPeer: true,
+          online: true,
+        },
+        privateKeySeedHex: blockchanKeys.privateKeySeedHex,
+        welcomeText: "",
+        replyTemplates: [
+          "Archive desk received your encrypted note! Next screening lineup drops tonight.",
+          "Thanks for reaching out. All DMs here stay encrypted end-to-end.",
+        ],
+      },
+    ];
+
+    for (const peer of communitySeeds) {
+      this.communityPeers.set(peer.contact.handle, peer);
+    }
   }
 
   public async waitUntilReady(): Promise<void> {
@@ -158,18 +220,23 @@ export class ChatService {
     if (demo) return demo.contact;
 
     const user = this.auth.getUserByHandle(normalized);
-    if (!user) return null;
-    const pubHex = this.auth.getEffectiveDmPublicKeyHex(user);
-    if (!isValidX25519PubHex(pubHex)) return null;
-    return {
-      handle: user.handle,
-      displayName: user.displayName,
-      bio: "Forever member",
-      avatarHue: user.avatarHue,
-      dmPublicKeyHex: pubHex,
-      isDemoPeer: false,
-      online: true,
-    };
+    if (user) {
+      const pubHex = this.auth.getEffectiveDmPublicKeyHex(user);
+      if (!isValidX25519PubHex(pubHex)) return null;
+      return {
+        handle: user.handle,
+        displayName: user.displayName,
+        bio: "Forever member",
+        avatarHue: user.avatarHue,
+        dmPublicKeyHex: pubHex,
+        isDemoPeer: false,
+        online: true,
+      };
+    }
+
+    const community = this.communityPeers.get(normalized);
+    if (community) return community.contact;
+    return null;
   }
 
   /**
@@ -396,7 +463,9 @@ export class ChatService {
     // Simulated external demo peer auto-reply (peer holds only its own X25519 private key;
     // server store STILL holds only ciphertext envelopes!)
     let replyRecord: ChatMessageRecord | undefined;
-    const demoPeer = this.demoPeers.get(peer.handle);
+    const demoPeer =
+      this.demoPeers.get(peer.handle) ||
+      (!this.auth.getUserByHandle(peer.handle) ? this.communityPeers.get(peer.handle) : undefined);
     const shouldAutoReply = rawPayload.autoReply !== false;
     if (demoPeer && shouldAutoReply) {
       try {

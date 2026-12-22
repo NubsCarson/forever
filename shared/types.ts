@@ -255,6 +255,23 @@ export interface AccountAdvancedResponse {
 
 export type FeedTag = "Community" | "Music" | "Video" | "Photo" | "Note";
 
+export interface FeedComment {
+  id: string;
+  postId: string;
+  authorHandle: string;
+  authorName: string;
+  avatarHue: number;
+  body: string;
+  createdAt: string;
+  provenance: {
+    source: "live-gateway" | "local-permanent";
+    txSignature: string;
+    contentSha256?: string;
+    receiptId?: string;
+    auditEntryId?: string;
+  };
+}
+
 export interface FeedPost {
   id: string;
   authorHandle: string;
@@ -263,10 +280,17 @@ export interface FeedPost {
   body: string;
   mediaUrl?: string;
   mediaMime?: string;
+  videoUrl?: string;
+  videoPosterUrl?: string;
+  videoTitle?: string;
+  videoArtist?: string;
+  videoDuration?: string;
+  videoResolution?: string;
   tag: FeedTag;
   savedForever: true;
   createdAt: string;
   likesCount: number;
+  commentsCount: number;
   likedByMe?: boolean;
   isOwnPost?: boolean;
   provenance: {
@@ -276,6 +300,46 @@ export interface FeedPost {
     receiptId?: string;
     auditEntryId?: string;
   };
+}
+
+export interface UserProfile {
+  handle: string;
+  displayName: string;
+  bio: string;
+  location: string;
+  website: string;
+  avatarHue: number;
+  joinedAt: string;
+  followersCount: number;
+  followingCount: number;
+  postsCount: number;
+  isFollowing: boolean;
+  isOwnProfile: boolean;
+  verifiedPermanent: boolean;
+  profileTxSignature: string;
+  walletAddress: string;
+}
+
+export interface ProfileUpdateRequest {
+  displayName?: string;
+  bio?: string;
+  location?: string;
+  website?: string;
+  avatarHue?: number;
+}
+
+export interface ProfileDetailResponse {
+  profile: UserProfile;
+  posts: FeedPost[];
+  mediaPosts: FeedPost[];
+  likedPosts: FeedPost[];
+}
+
+export interface FollowToggleResponse {
+  handle: string;
+  isFollowing: boolean;
+  followersCount: number;
+  followingCount: number;
 }
 
 export interface WatchVideo {
@@ -290,6 +354,8 @@ export interface WatchVideo {
   sizeLabel: string;
   mime: string;
   streamUrl: string;
+  localStreamUrl?: string;
+  posterUrl?: string;
   posterDataUrl?: string;
   accentHue: number;
   savedForever: true;

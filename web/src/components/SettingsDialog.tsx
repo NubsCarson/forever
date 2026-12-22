@@ -6,10 +6,8 @@ import {
   Copy,
   KeyRound,
   LogOut,
-  Moon,
   ShieldAlert,
   ShieldCheck,
-  Sun,
   Terminal,
   X,
 } from 'lucide-react'
@@ -25,7 +23,6 @@ import {
   exportEncryptedKeyBackup,
   fetchAccountAdvanced,
 } from '@/lib/api'
-import type { ColorSchemePreference, ResolvedColorScheme } from '@/lib/theme'
 import type {
   AccountAdvancedResponse,
   AuthSessionView,
@@ -37,9 +34,6 @@ interface SettingsDialogProps {
   open: boolean
   inline?: boolean
   session: AuthSessionView | null
-  themePreference: ColorSchemePreference
-  systemScheme: ResolvedColorScheme
-  onThemePreferenceChange: (pref: ColorSchemePreference) => void
   onSignOut: () => Promise<void>
   onOpenOnboarding: () => void
   onOpenChange: (open: boolean) => void
@@ -49,9 +43,6 @@ export function SettingsDialog({
   open,
   inline = false,
   session,
-  themePreference,
-  systemScheme,
-  onThemePreferenceChange,
   onSignOut,
   onOpenOnboarding,
   onOpenChange,
@@ -179,7 +170,7 @@ export function SettingsDialog({
 
         <GlassDialogDescription className="mt-0 text-[13px] opacity-75">
           {view === 'main'
-            ? 'Manage your appearance, profile, and optional advanced inspection.'
+            ? 'Manage your account and optional advanced inspection.'
             : 'Optional developer inspection for your managed Steward policy vault, Solana allowlist, and Ed25519 audit trail.'}
         </GlassDialogDescription>
 
@@ -232,40 +223,6 @@ export function SettingsDialog({
                     </GlassButton>
                   </div>
                 )}
-              </div>
-
-              {/* 3-State Appearance Selector per Modern Web Guidance */}
-              <div className="rounded-2xl border border-current/12 bg-current/[0.04] p-3.5">
-                <p className="text-[13px] font-bold">Appearance</p>
-                <div className="mt-2 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Color theme">
-                  {(
-                    [
-                      { id: 'system', label: `System (${systemScheme})` },
-                      { id: 'light', label: 'Light' },
-                      { id: 'dark', label: 'Dark' },
-                    ] as const
-                  ).map((opt) => {
-                    const active = themePreference === opt.id
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        onClick={() => onThemePreferenceChange(opt.id)}
-                        className={`flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2 text-[11px] font-semibold transition-colors ${
-                          active
-                            ? 'border-[#0071e3] bg-[#0071e3] text-white'
-                            : 'border-current/12 bg-current/[0.04] hover:border-current/25'
-                        }`}
-                      >
-                        {opt.id === 'light' && <Sun className="size-3.5" aria-hidden="true" />}
-                        {opt.id === 'dark' && <Moon className="size-3.5" aria-hidden="true" />}
-                        <span className="text-center leading-tight">{opt.label}</span>
-                      </button>
-                    )
-                  })}
-                </div>
               </div>
 
               {/* Under the Hood disclosure */}

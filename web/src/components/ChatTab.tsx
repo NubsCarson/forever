@@ -25,6 +25,7 @@ interface ChatTabProps {
   onSelectPeer: (handle: string | null) => void
   loading: boolean
   onSendMessage: (peer: ChatContact, plaintext: string) => Promise<void>
+  onOpenProfile: (handle: string) => void
   onNeedAuth: () => void
   onNeedSubscribe: () => void
 }
@@ -44,6 +45,7 @@ export function ChatTab({
   onSelectPeer,
   loading,
   onSendMessage,
+  onOpenProfile,
   onNeedAuth,
   onNeedSubscribe,
 }: ChatTabProps) {
@@ -159,10 +161,10 @@ export function ChatTab({
       className="flex h-full min-h-0 flex-col bg-[var(--surface-app)]"
     >
       {/* Compact native search bar */}
-      <div className="shrink-0 border-b border-[var(--border-subtle)] px-4 py-2.5">
+      <div className="shrink-0 border-b border-white/10 px-3.5 py-2">
         <div className="relative flex items-center">
           <Search
-            className="pointer-events-none absolute left-3 size-4 text-[var(--ink-secondary)]"
+            className="pointer-events-none absolute left-3 size-4 text-[#8e8e98]"
             aria-hidden="true"
           />
           <label htmlFor={searchInputId} className="visually-hidden">
@@ -175,14 +177,14 @@ export function ChatTab({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search"
             autoComplete="off"
-            className="min-h-[36px] w-full rounded-[12px] bg-[var(--surface-elevated)] pr-8 pl-9 text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
+            className="min-h-[34px] w-full rounded-[11px] bg-[#121214] pr-8 pl-9 text-[14px] text-white placeholder:text-[#8e8e98] focus:outline-none"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
               aria-label="Clear search"
-              className="absolute right-2 inline-flex size-6 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              className="absolute right-2 inline-flex size-6 items-center justify-center rounded-full text-[#8e8e98] hover:text-white"
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
@@ -191,22 +193,22 @@ export function ChatTab({
       </div>
 
       {/* Edge-to-edge Telegram/iMessage conversation list */}
-      <div className="forever-scroller min-h-0 flex-1 overflow-y-auto pb-28 @[44rem]:pb-4">
+      <div className="forever-scroller min-h-0 flex-1 overflow-y-auto pb-24 @[44rem]:pb-4">
         {loading && orderedConversations.length === 0 ? (
-          <div className="divide-y divide-[var(--border-subtle)]">
+          <div className="divide-y divide-white/[0.08]">
             {[0, 1, 2].map((i) => (
-              <div key={i} className="flex items-center gap-3 px-4 py-3">
-                <div className="size-12 shrink-0 animate-pulse rounded-full bg-[var(--surface-elevated)]" />
+              <div key={i} className="flex items-center gap-3 px-3.5 py-2.5">
+                <div className="size-11 shrink-0 animate-pulse rounded-full bg-[#121214]" />
                 <div className="flex-1 space-y-2">
-                  <div className="h-3.5 w-32 animate-pulse rounded bg-[var(--surface-elevated)]" />
-                  <div className="h-3 w-48 animate-pulse rounded bg-[var(--surface-elevated)]" />
+                  <div className="h-3.5 w-32 animate-pulse rounded bg-[#121214]" />
+                  <div className="h-3 w-48 animate-pulse rounded bg-[#121214]" />
                 </div>
               </div>
             ))}
           </div>
         ) : filteredConversations.length === 0 ? (
           <div className="flex flex-col items-center px-6 py-12 text-center">
-            <MessageCircle className="size-7 text-[var(--ink-secondary)] opacity-70" aria-hidden="true" />
+            <MessageCircle className="size-7 text-[#8e8e98] opacity-70" aria-hidden="true" />
             <p className="mt-2.5 text-[14px] font-semibold">
               {searchQuery ? 'No matching chats' : 'No conversations yet'}
             </p>
@@ -230,39 +232,39 @@ export function ChatTab({
               return (
                 <li
                   key={conv.peer.handle}
-                  className="relative after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-[76px] after:h-px after:bg-[var(--border-subtle)] last:after:hidden"
+                  className="relative after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-[68px] after:h-px after:bg-white/[0.08] last:after:hidden"
                 >
                   <button
                     type="button"
                     onClick={() => onSelectPeer(conv.peer.handle)}
-                    className={`flex min-h-[72px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors ${
+                    className={`flex min-h-[64px] w-full items-center gap-3 px-3.5 py-2 text-left transition-colors ${
                       isSelected
-                        ? 'bg-[var(--surface-elevated)]/85'
-                        : 'hover:bg-[var(--surface-card)]/70 active:bg-[var(--surface-elevated)]/70'
+                        ? 'bg-[#121214]'
+                        : 'hover:bg-white/[0.03] active:bg-[#121214]'
                     }`}
                   >
                     <div className="relative shrink-0">
                       <span
                         aria-hidden="true"
-                        className="flex size-12 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[16px] font-semibold text-[var(--ink-primary)]"
+                        className="flex size-11 items-center justify-center rounded-full border border-white/12 bg-[#161618] text-[15px] font-semibold text-white"
                       >
                         {conv.peer.displayName.slice(0, 1).toUpperCase()}
                       </span>
                       {conv.peer.online && (
                         <span
                           aria-hidden="true"
-                          className="absolute right-0 bottom-0 size-3 rounded-full bg-emerald-500 ring-2 ring-[var(--surface-app)]"
+                          className="absolute right-0 bottom-0 size-2.5 rounded-full bg-emerald-500 ring-2 ring-black"
                         />
                       )}
                     </div>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline justify-between gap-2">
-                        <p className="truncate text-[15px] font-semibold tracking-tight text-[var(--ink-primary)]">
+                        <p className="truncate text-[14.5px] font-semibold tracking-tight text-white">
                           {conv.peer.displayName}
                         </p>
                         {lastMsg && (
-                          <span className="shrink-0 text-[12px] text-[var(--ink-secondary)] tabular-nums">
+                          <span className="shrink-0 text-[11.5px] text-[#8e8e98] tabular-nums">
                             {formatMessageTime(lastMsg.sentAt)}
                           </span>
                         )}
@@ -270,10 +272,8 @@ export function ChatTab({
 
                       <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
                         <p
-                          className={`min-w-0 flex-1 truncate text-[14px] leading-snug ${
-                            hasUnread
-                              ? 'font-medium text-[var(--ink-primary)]'
-                              : 'text-[var(--ink-secondary)]'
+                          className={`min-w-0 flex-1 truncate text-[13.5px] leading-snug ${
+                            hasUnread ? 'font-medium text-white' : 'text-[#8e8e98]'
                           }`}
                         >
                           {preview}
@@ -281,7 +281,7 @@ export function ChatTab({
                         {hasUnread && (
                           <span
                             aria-label="Unread messages"
-                            className="size-2.5 shrink-0 rounded-full bg-[#0071e3] dark:bg-[#2997ff]"
+                            className="size-2 shrink-0 rounded-full bg-[#2997ff]"
                           />
                         )}
                       </div>
@@ -322,29 +322,36 @@ export function ChatTab({
               <ChevronLeft className="size-6 stroke-[2.2]" aria-hidden="true" />
             </button>
 
-            <div className="relative shrink-0">
-              <span
-                aria-hidden="true"
-                className="flex size-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[13px] font-semibold text-[var(--ink-primary)]"
-              >
-                {conv.peer.displayName.slice(0, 1).toUpperCase()}
-              </span>
-              {conv.peer.online && (
+            <button
+              type="button"
+              onClick={() => onOpenProfile(conv.peer.handle)}
+              aria-label={`View profile for ${conv.peer.displayName}`}
+              className="flex min-w-0 items-center gap-2 rounded-full pr-2 text-left transition-opacity hover:opacity-85"
+            >
+              <div className="relative shrink-0">
                 <span
                   aria-hidden="true"
-                  className="absolute right-0 bottom-0 size-2.5 rounded-full bg-emerald-500 ring-2 ring-[var(--surface-app)]"
-                />
-              )}
-            </div>
+                  className="flex size-9 items-center justify-center rounded-full border border-white/12 bg-[#161618] text-[13px] font-semibold text-white"
+                >
+                  {conv.peer.displayName.slice(0, 1).toUpperCase()}
+                </span>
+                {conv.peer.online && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-0 bottom-0 size-2.5 rounded-full bg-emerald-500 ring-2 ring-black"
+                  />
+                )}
+              </div>
 
-            <div className="min-w-0 pl-0.5">
-              <h2 className="truncate text-[15px] leading-tight font-semibold tracking-tight text-[var(--ink-primary)]">
-                {conv.peer.displayName}
-              </h2>
-              <p className="truncate text-[11px] leading-tight text-[var(--ink-secondary)]">
-                {conv.peer.online ? 'online · encrypted' : 'encrypted'}
-              </p>
-            </div>
+              <div className="min-w-0">
+                <h2 className="truncate text-[15px] leading-tight font-semibold tracking-tight text-white">
+                  {conv.peer.displayName}
+                </h2>
+                <p className="truncate text-[11px] leading-tight text-[#8e8e98]">
+                  {conv.peer.online ? 'online · encrypted' : 'encrypted'}
+                </p>
+              </div>
+            </button>
           </div>
 
           <button

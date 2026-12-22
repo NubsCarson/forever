@@ -1,20 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#000000" />
-    <script>
-      try {
-        var saved = localStorage.getItem('color-scheme');
-        if (saved === 'light' || saved === 'dark') {
-          var meta = document.querySelector('meta[name="color-scheme"]');
-          if (meta) meta.content = saved;
-          document.documentElement.setAttribute('data-theme', saved);
-        }
-      } catch (e) {}
-    </script>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Forever" />

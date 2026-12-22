@@ -221,6 +221,26 @@ export class AuthService {
     return user;
   }
 
+  public updateUserProfileMeta(
+    userId: string,
+    patch: { displayName?: string; avatarHue?: number },
+  ): UserRecord | null {
+    const user = this.usersById.get(userId);
+    if (!user) return null;
+    if (typeof patch.displayName === "string" && patch.displayName.trim().length > 0) {
+      user.displayName = patch.displayName.trim().slice(0, 48);
+    }
+    if (
+      typeof patch.avatarHue === "number" &&
+      Number.isFinite(patch.avatarHue) &&
+      patch.avatarHue >= 0 &&
+      patch.avatarHue <= 360
+    ) {
+      user.avatarHue = Math.round(patch.avatarHue) % 360;
+    }
+    return user;
+  }
+
   public getEffectiveDmPublicKeyHex(user: UserRecord): string {
     if (user.deviceDmPublicKeyHex) {
       return user.deviceDmPublicKeyHex;

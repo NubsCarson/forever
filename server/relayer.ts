@@ -85,6 +85,8 @@ const ACTION_CODE_MAP: Record<string, number> = {
   "feed.post": 0x01,
   "vault.upload": 0x02,
   "dm.send": 0x03,
+  "feed.comment": 0x04,
+  "profile.update": 0x05,
 };
 
 export interface BuiltSolanaEnvelope {

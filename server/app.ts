@@ -20,6 +20,7 @@ import {
 } from "./billing.js";
 import { ChatService } from "./chat.js";
 import { FeedService } from "./feed.js";
+import { ProfileService } from "./profiles.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
 import { StewardPolicyEngine, verifyStewardAuditChain } from "./steward.js";
 import { VaultService } from "./vault.js";
@@ -156,8 +157,9 @@ function applyCors(req: http.IncomingMessage, res: http.ServerResponse): void {
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Vary", "Origin");
   }
-  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,Range");
+  res.setHeader("Access-Control-Expose-Headers", "Accept-Ranges,Content-Range,Content-Length");
 }
 
 function serveStaticWebDist(
@@ -228,7 +230,9 @@ function serveStaticWebDist(
 
 export interface CreateAppOptions {
   port?: number;
+  dataDir?: string;
   vaultStorageDir?: string;
+  videoDir?: string | null;
   webDistDir?: string;
   stewardVaultSecret?: string;
   remoteStewardApiUrl?: string | null;
@@ -248,6 +252,7 @@ export interface AppInstance {
   auth: AuthService;
   watch: WatchService;
   feed: FeedService;
+  profiles: ProfileService;
   chat: ChatService;
   vault: VaultService;
 }
@@ -268,8 +273,15 @@ export function createApp(options?: CreateAppOptions): AppInstance {
     return (process.env.STRIPE_WEBHOOK_SECRET || "").trim();
   };
 
+  const dataDir =
+    options?.dataDir ||
+    (options?.vaultStorageDir
+      ? path.basename(options.vaultStorageDir) === "vault"
+        ? path.dirname(options.vaultStorageDir)
+        : options.vaultStorageDir
+      : path.join(PROJECT_ROOT, "data"));
   const vaultStorageDir =
-    options?.vaultStorageDir || path.join(PROJECT_ROOT, "data", "vault");
+    options?.vaultStorageDir || path.join(dataDir, "vault");
   const webDistDir = options?.webDistDir || path.join(PROJECT_ROOT, "web", "dist");
 
   const steward = new StewardPolicyEngine({
@@ -280,8 +292,9 @@ export function createApp(options?: CreateAppOptions): AppInstance {
   const billing = new BillingEngine(steward);
   const relayer = new GaslessSponsorRelayer(steward);
   const auth = new AuthService(steward, billing, relayer);
-  const watch = new WatchService();
-  const feed = new FeedService(watch, billing, relayer);
+  const watch = new WatchService({ videoDir: options?.videoDir });
+  const feed = new FeedService(watch, billing, relayer, dataDir);
+  const profiles = new ProfileService(auth, feed, steward, dataDir);
   const chat = new ChatService(auth, billing, steward);
   const vault = new VaultService(vaultStorageDir, billing, relayer);
 
@@ -310,8 +323,8 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
-      // Sliding-window write rate limiting on POST /api/*
-      if (method === "POST") {
+      // Sliding-window write rate limiting on POST / PUT /api/*
+      if (method === "POST" || method === "PUT") {
         const clientIp = req.socket.remoteAddress || "unknown";
         const limit = checkWriteRateLimit(clientIp);
         if (!limit.allowed) {
@@ -367,6 +380,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
           sendJson(res, 400, { error: result.error });
           return;
         }
+        profiles.ensureProfileForUser(result.user);
         await chat.ensureWelcomeMessagesForUser(result.user);
         setSessionCookie(res, result.token);
         sendJson(res, 201, {
@@ -599,18 +613,134 @@ export function createApp(options?: CreateAppOptions): AppInstance {
       if (likeMatch && method === "POST") {
         const user = auth.getUserFromRequest(req, url);
         const actorKey = user?.userId || req.socket.remoteAddress || "guest";
-        const result = feed.toggleLike(decodeURIComponent(likeMatch[1]), actorKey);
+        const result = feed.toggleLike(decodeURIComponent(likeMatch[1]), actorKey, user?.handle);
         sendJson(res, 200, result);
         return;
       }
 
+      const commentsMatch = pathname.match(/^\/api\/feed\/([^/]+)\/comments$/);
+      if (commentsMatch && method === "GET") {
+        const user = auth.getUserFromRequest(req, url);
+        const result = await feed.getComments(decodeURIComponent(commentsMatch[1]), user);
+        if (!result.ok) {
+          sendJson(res, result.statusCode, { error: result.error });
+          return;
+        }
+        sendJson(res, 200, {
+          post: result.post,
+          comments: result.comments,
+          total: result.total,
+        });
+        return;
+      }
+
+      if (commentsMatch && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to reply to a post" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const created = await feed.createComment(user, decodeURIComponent(commentsMatch[1]), {
+          body: typeof body.body === "string" ? body.body : "",
+        });
+        if (!created.ok) {
+          sendJson(res, created.statusCode, { error: created.error });
+          return;
+        }
+        sendJson(res, 201, {
+          comment: created.comment,
+          commentsCount: created.commentsCount,
+          usage: created.usage,
+          receipt: created.receipt,
+        });
+        return;
+      }
+
       // ------------------------------------------------------------------
-      // Live Watch (SolTube & Forever Magnet)
+      // Live Watch & Instant Range Video Streaming
       // ------------------------------------------------------------------
       if (pathname === "/api/watch" && method === "GET") {
         const forceRefresh = url.searchParams.get("refresh") === "1";
         const catalog = await watch.getWatchCatalog(forceRefresh);
         sendJson(res, 200, catalog);
+        return;
+      }
+
+      const watchStreamMatch = pathname.match(/^\/api\/watch\/stream\/([^/]+)$/);
+      if (watchStreamMatch && (method === "GET" || method === "HEAD")) {
+        await watch.streamVideo(req, res, decodeURIComponent(watchStreamMatch[1]));
+        return;
+      }
+
+      const watchPosterMatch = pathname.match(/^\/api\/watch\/poster\/([^/]+)$/);
+      if (watchPosterMatch && (method === "GET" || method === "HEAD")) {
+        await watch.servePoster(req, res, decodeURIComponent(watchPosterMatch[1]));
+        return;
+      }
+
+      // ------------------------------------------------------------------
+      // On-Chain Permanent Profiles
+      // ------------------------------------------------------------------
+      if (pathname === "/api/profiles/me" && method === "PUT") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to update your profile" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const updated = await profiles.updateMyProfile(user, {
+          displayName: typeof body.displayName === "string" ? body.displayName : undefined,
+          bio: typeof body.bio === "string" ? body.bio : undefined,
+          location: typeof body.location === "string" ? body.location : undefined,
+          website: typeof body.website === "string" ? body.website : undefined,
+          avatarHue: typeof body.avatarHue === "number" ? body.avatarHue : undefined,
+        });
+        if (!updated.ok) {
+          sendJson(res, updated.statusCode, { error: updated.error });
+          return;
+        }
+        sendJson(res, 200, {
+          profile: updated.profile,
+          session: updated.session,
+          auditEntry: updated.auditEntry,
+        });
+        return;
+      }
+
+      const followMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/follow$/);
+      if (followMatch && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to follow profiles" });
+          return;
+        }
+        const toggled = profiles.toggleFollow(user, decodeURIComponent(followMatch[1]));
+        if (!toggled.ok) {
+          sendJson(res, toggled.statusCode, { error: toggled.error });
+          return;
+        }
+        sendJson(res, 200, {
+          handle: toggled.handle,
+          isFollowing: toggled.isFollowing,
+          followersCount: toggled.followersCount,
+          followingCount: toggled.followingCount,
+        });
+        return;
+      }
+
+      const profileMatch = pathname.match(/^\/api\/profiles\/([^/]+)$/);
+      if (profileMatch && method === "GET") {
+        const user = auth.getUserFromRequest(req, url);
+        const detail = await profiles.getProfileDetail(
+          decodeURIComponent(profileMatch[1]),
+          user,
+        );
+        if (!detail) {
+          sendJson(res, 404, { error: "Profile not found" });
+          return;
+        }
+        sendJson(res, 200, detail);
         return;
       }
 
@@ -786,6 +916,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
     auth,
     watch,
     feed,
+    profiles,
     chat,
     vault,
   };

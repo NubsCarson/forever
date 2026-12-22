@@ -1,110 +1,24 @@
 @import "tailwindcss";
 
-@custom-variant dark {
-  &:where(
-    :root:has(> head > meta[name="color-scheme"][content="dark"]),
-    :root:has(> head > meta[name="color-scheme"][content="dark"]) *
-  ) {
-    @slot;
-  }
-  @media (prefers-color-scheme: dark) {
-    &:where(
-      :root:has(> head > meta[name="color-scheme"][content="light dark"]),
-      :root:has(> head > meta[name="color-scheme"][content="light dark"]) *
-    ) {
-      @slot;
-    }
-  }
-}
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *, :root:has(> head > meta[name="color-scheme"][content="dark"]), :root:has(> head > meta[name="color-scheme"][content="dark"]) *));
 
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
 
-  --surface-canvas-light: #efeff2;
-  --surface-canvas-dark: #050506;
-  --surface-app-light: #f5f5f7;
-  --surface-app-dark: #09090b;
-  --surface-card-light: #ffffff;
-  --surface-card-dark: #141416;
-  --surface-elevated-light: #ececef;
-  --surface-elevated-dark: #1d1d20;
-  --border-subtle-light: rgb(0 0 0 / 0.08);
-  --border-subtle-dark: rgb(255 255 255 / 0.09);
-  --border-strong-light: rgb(0 0 0 / 0.16);
-  --border-strong-dark: rgb(255 255 255 / 0.18);
-  --ink-primary-light: #111113;
-  --ink-primary-dark: #f4f4f5;
-  --ink-secondary-light: #63636a;
-  --ink-secondary-dark: #9898a2;
-  --ink-inverse-light: #ffffff;
-  --ink-inverse-dark: #09090b;
-  --accent-light: #0071e3;
-  --accent-dark: #2997ff;
-  --success-light: #15803d;
-  --success-dark: #34d399;
-  --danger-light: #c81e32;
-  --danger-dark: #fb7185;
-  --scrollbar-track-light: #e7e7eb;
-  --scrollbar-track-dark: #141416;
-  --scrollbar-thumb-light: #8e8e93;
-  --scrollbar-thumb-dark: #52525b;
-
-  --surface-canvas: var(--surface-canvas-light);
-  --surface-app: var(--surface-app-light);
-  --surface-card: var(--surface-card-light);
-  --surface-elevated: var(--surface-elevated-light);
-  --border-subtle: var(--border-subtle-light);
-  --border-strong: var(--border-strong-light);
-  --ink-primary: var(--ink-primary-light);
-  --ink-secondary: var(--ink-secondary-light);
-  --ink-inverse: var(--ink-inverse-light);
-  --accent: var(--accent-light);
-  --success: var(--success-light);
-  --danger: var(--danger-light);
-  --scrollbar-track: var(--scrollbar-track-light);
-  --scrollbar-thumb: var(--scrollbar-thumb-light);
-
-  @media (prefers-color-scheme: dark) {
-    --surface-canvas: var(--surface-canvas-dark);
-    --surface-app: var(--surface-app-dark);
-    --surface-card: var(--surface-card-dark);
-    --surface-elevated: var(--surface-elevated-dark);
-    --border-subtle: var(--border-subtle-dark);
-    --border-strong: var(--border-strong-dark);
-    --ink-primary: var(--ink-primary-dark);
-    --ink-secondary: var(--ink-secondary-dark);
-    --ink-inverse: var(--ink-inverse-dark);
-    --accent: var(--accent-dark);
-    --success: var(--success-dark);
-    --danger: var(--danger-dark);
-    --scrollbar-track: var(--scrollbar-track-dark);
-    --scrollbar-thumb: var(--scrollbar-thumb-dark);
-  }
-
-  @supports (color: light-dark(white, black)) {
-    --surface-canvas: light-dark(var(--surface-canvas-light), var(--surface-canvas-dark));
-    --surface-app: light-dark(var(--surface-app-light), var(--surface-app-dark));
-    --surface-card: light-dark(var(--surface-card-light), var(--surface-card-dark));
-    --surface-elevated: light-dark(var(--surface-elevated-light), var(--surface-elevated-dark));
-    --border-subtle: light-dark(var(--border-subtle-light), var(--border-subtle-dark));
-    --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
-    --ink-primary: light-dark(var(--ink-primary-light), var(--ink-primary-dark));
-    --ink-secondary: light-dark(var(--ink-secondary-light), var(--ink-secondary-dark));
-    --ink-inverse: light-dark(var(--ink-inverse-light), var(--ink-inverse-dark));
-    --accent: light-dark(var(--accent-light), var(--accent-dark));
-    --success: light-dark(var(--success-light), var(--success-dark));
-    --danger: light-dark(var(--danger-light), var(--danger-dark));
-    --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
-    --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
-  }
-
-  &:has(> head > meta[name="color-scheme"][content="dark"]) {
-    color-scheme: dark;
-  }
-
-  &:has(> head > meta[name="color-scheme"][content="light"]) {
-    color-scheme: light;
-  }
+  --surface-canvas: #000000;
+  --surface-app: #000000;
+  --surface-card: #0b0b0c;
+  --surface-elevated: #121214;
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --ink-primary: #f5f5f7;
+  --ink-secondary: #8e8e98;
+  --ink-inverse: #000000;
+  --accent: #2997ff;
+  --success: #34d399;
+  --danger: #fb7185;
+  --scrollbar-track: #0b0b0c;
+  --scrollbar-thumb: #3a3a40;
 
   accent-color: var(--accent);
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
@@ -181,8 +95,8 @@
 }
 
 .forever-scroller {
-  scroll-padding-top: calc(4.25rem + env(safe-area-inset-top, 0px));
-  scroll-padding-bottom: calc(6.25rem + env(safe-area-inset-bottom, 0px));
+  scroll-padding-top: calc(3.5rem + env(safe-area-inset-top, 0px));
+  scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
   overscroll-behavior-y: contain;
 }
 
@@ -195,23 +109,31 @@
   display: none;
 }
 
-/* Crisp flat neutral card surface */
+/* Crisp OLED elevated card surface */
 .surface-card {
   background-color: var(--surface-card);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
 }
 
-/* Clean desktop frame backdrop with zero loud gradients */
+/* Pure OLED desktop frame backdrop */
 .studio-backdrop {
-  background-color: var(--surface-canvas);
+  background-color: #000000;
 }
 
-/* Architectural matte titanium/obsidian membership card */
+/* Architectural matte obsidian membership card */
 .pass-card-surface {
-  background-color: #141416;
-  border: 1px solid rgb(255 255 255 / 0.12);
-  box-shadow: 0 12px 32px -16px rgb(0 0 0 / 0.45);
+  background-color: #0b0b0c;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 12px 32px -16px rgb(0 0 0 / 0.6);
+}
+
+/* Subtle monochrome textured header banner for On-Chain Profiles */
+.profile-banner-texture {
+  background-color: #0b0b0c;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(0, 0, 0, 0.45) 100%);
+  background-size: 16px 16px, 100% 100%;
 }
 
 /* Monochrome indeterminate progress bar */

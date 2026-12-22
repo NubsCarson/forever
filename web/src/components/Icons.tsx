@@ -13,7 +13,7 @@ export function AppleLogoIcon({ className = 'size-5' }: { className?: string }) 
 export function ForeverBrandMark({ className = 'size-7' }: { className?: string }) {
   return (
     <svg aria-hidden="true" viewBox="0 0 36 36" fill="none" className={className}>
-      <rect width="36" height="36" rx="9" className="fill-[#111113] dark:fill-[#f4f4f5]" />
+      <rect width="36" height="36" rx="9" fill="#f5f5f7" />
       <rect
         x="8.75"
         y="12.5"
@@ -21,7 +21,7 @@ export function ForeverBrandMark({ className = 'size-7' }: { className?: string 
         height="11"
         rx="5.5"
         strokeWidth="2.4"
-        className="stroke-white dark:stroke-[#09090b]"
+        stroke="#000000"
       />
       <rect
         x="16"
@@ -30,7 +30,7 @@ export function ForeverBrandMark({ className = 'size-7' }: { className?: string 
         height="11"
         rx="5.5"
         strokeWidth="2.4"
-        className="stroke-white dark:stroke-[#09090b]"
+        stroke="#000000"
       />
       <line
         x1="18"
@@ -39,7 +39,7 @@ export function ForeverBrandMark({ className = 'size-7' }: { className?: string 
         y2="20.8"
         strokeWidth="2.4"
         strokeLinecap="round"
-        className="stroke-[#111113] dark:stroke-[#f4f4f5]"
+        stroke="#f5f5f7"
       />
     </svg>
   )
