@@ -1,8 +1,21 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Camera, RotateCcw } from 'lucide-react'
-import type { ProfileUpdateRequest, UserProfile } from '@/lib/types'
+import type {
+  CreatorSubscriptionPriceCents,
+  ProfileUpdateRequest,
+  UserProfile,
+} from '@/lib/types'
 import { OledSheet } from './OledSheet'
 import { UserAvatar } from './UserAvatar'
+
+export const CREATOR_SUBSCRIPTION_TIERS: readonly {
+  label: string
+  cents: CreatorSubscriptionPriceCents
+}[] = [
+  { label: '$2.99/mo', cents: 299 },
+  { label: '$4.99/mo', cents: 499 },
+  { label: '$9.99/mo', cents: 999 },
+]
 
 const MAX_AVATAR_BYTES = 80 * 1024
 
@@ -80,6 +93,9 @@ export function EditProfileSheet({
   const [location, setLocation] = useState('')
   const [website, setWebsite] = useState('')
   const [avatarUrl, setAvatarUrl] = useState('')
+  const [subscriptionsEnabled, setSubscriptionsEnabled] = useState(false)
+  const [subscriptionPriceCents, setSubscriptionPriceCents] =
+    useState<CreatorSubscriptionPriceCents>(499)
   const [processingPhoto, setProcessingPhoto] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -91,6 +107,8 @@ export function EditProfileSheet({
       setLocation(profile.location)
       setWebsite(profile.website)
       setAvatarUrl(profile.avatarUrl ?? '')
+      setSubscriptionsEnabled(Boolean(profile.subscriptionsEnabled))
+      setSubscriptionPriceCents(profile.subscriptionPriceCents ?? 499)
       setError(null)
     }
   }, [open, profile])
@@ -130,6 +148,8 @@ export function EditProfileSheet({
         location: location.trim(),
         website: website.trim(),
         avatarUrl,
+        subscriptionsEnabled,
+        subscriptionPriceCents,
       })
       onOpenChange(false)
     } catch (err) {
@@ -282,6 +302,66 @@ export function EditProfileSheet({
                 placeholder="https://..."
                 className="min-h-[46px] w-full rounded-xl border border-[#2f3336] bg-[#16181c] px-3.5 text-[15px] text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
               />
+            </div>
+
+            {/* Creator Subscriptions */}
+            <div className="rounded-2xl border border-[#2f3336] bg-[#16181c] p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[15px] font-bold text-[#e7e9ea]">Creator Subscriptions</p>
+                  <p className="mt-0.5 text-[13px] leading-snug text-[#71767b]">
+                    Offer subscriber-only posts for a monthly price. You keep 90%.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={subscriptionsEnabled}
+                  aria-label="Enable Creator Subscriptions"
+                  onClick={() => setSubscriptionsEnabled((prev) => !prev)}
+                  className={`relative mt-0.5 inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                    subscriptionsEnabled ? 'bg-[#1d9bf0]' : 'bg-[#2f3336]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block size-5 rounded-full bg-white transition-transform ${
+                      subscriptionsEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="mt-3.5">
+                <p className="text-[12.5px] font-medium text-[#71767b]">Monthly tier</p>
+                <div
+                  role="radiogroup"
+                  aria-label="Subscription price tier"
+                  className="mt-2 grid grid-cols-3 gap-2"
+                >
+                  {CREATOR_SUBSCRIPTION_TIERS.map((tier) => {
+                    const selected = tier.cents === subscriptionPriceCents
+                    return (
+                      <button
+                        key={tier.cents}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => {
+                          setSubscriptionPriceCents(tier.cents)
+                          setSubscriptionsEnabled(true)
+                        }}
+                        className={`flex min-h-[40px] items-center justify-center rounded-xl border text-[13.5px] font-bold tabular-nums transition-colors ${
+                          selected
+                            ? 'border-[#1d9bf0] bg-black text-white'
+                            : 'border-[#2f3336] bg-black/40 text-[#71767b] hover:text-[#e7e9ea]'
+                        }`}
+                      >
+                        {tier.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
             </div>
 
             {error && (

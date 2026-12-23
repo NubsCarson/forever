@@ -1,28 +1,21 @@
 import { useMemo, useState } from 'react'
 import { Check, Film, Play } from 'lucide-react'
-import type { BoostAmountCents, CrowdfundPool, FeedPostView } from '@/lib/types'
-import { PoolsView } from './PoolsView'
+import type { FeedPostView } from '@/lib/types'
 import { getPostMediaSources, PostCard } from './PostCard'
 
-export type FeedViewTab = 'for-you' | 'media' | 'pools'
+export type FeedViewTab = 'for-you' | 'media'
 
 interface FeedTabProps {
   feedTab: FeedViewTab
   onFeedTabChange: (tab: FeedViewTab) => void
   posts: FeedPostView[]
   loading: boolean
-  pools: CrowdfundPool[]
-  poolsLoading: boolean
   justSavedBanner?: boolean
   onOpenPost: (postId: string) => void
   onOpenProfile: (handle: string) => void
   onLike: (postId: string) => Promise<void>
-  onBoost: (postId: string, amountCents: BoostAmountCents) => Promise<void>
   onShare: (post: FeedPostView) => void
-  onOpenCreatePool: () => void
-  onPledgePool: (poolId: string, amountCents: number) => Promise<void>
-  onWithdrawPool: (poolId: string) => Promise<void>
-  onRefundPool: (poolId: string) => Promise<void>
+  onSubscribeCreator?: (handle: string) => Promise<void>
 }
 
 function MediaGridTile({
@@ -36,7 +29,7 @@ function MediaGridTile({
   const { videoSrc, posterSrc, photoSrc, isVideo } = getPostMediaSources(post)
   const thumbSrc = isVideo ? posterSrc : photoSrc
 
-  if (!isVideo && (!thumbSrc || imgFailed)) {
+  if (post.lockedForViewer || (!isVideo && (!thumbSrc || imgFailed))) {
     return null
   }
 
@@ -95,24 +88,19 @@ export function FeedTab({
   onFeedTabChange,
   posts,
   loading,
-  pools,
-  poolsLoading,
   justSavedBanner = false,
   onOpenPost,
   onOpenProfile,
   onLike,
-  onBoost,
   onShare,
-  onOpenCreatePool,
-  onPledgePool,
-  onWithdrawPool,
-  onRefundPool,
+  onSubscribeCreator,
 }: FeedTabProps) {
   const [playingPostId, setPlayingPostId] = useState<string | null>(null)
 
   const mediaPosts = useMemo(
     () =>
       posts.filter((post) => {
+        if (post.lockedForViewer) return false
         const { videoSrc, photoSrc } = getPostMediaSources(post)
         return Boolean(videoSrc || photoSrc)
       }),
@@ -121,18 +109,17 @@ export function FeedTab({
 
   return (
     <div className="mx-auto flex w-full max-w-[600px] flex-col bg-black pb-6 @[44rem]:border-x @[44rem]:border-[#2f3336]">
-      {/* Flush X-style 3-tab strip starting at y=0 */}
+      {/* Flush X-style 2-tab strip starting at y=0 */}
       <div
         role="tablist"
         aria-label="Feed timeline"
-        className="sticky top-0 z-10 grid w-full grid-cols-3 border-b border-[#2f3336] bg-black/95 backdrop-blur-md"
+        className="sticky top-0 z-10 grid w-full grid-cols-2 border-b border-[#2f3336] bg-black/95 backdrop-blur-md"
         style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
       >
         {(
           [
             { id: 'for-you', label: 'For You' },
             { id: 'media', label: 'Media' },
-            { id: 'pools', label: 'Pools' },
           ] as const
         ).map((tab) => {
           const active = feedTab === tab.id
@@ -162,82 +149,68 @@ export function FeedTab({
         })}
       </div>
 
-      {feedTab === 'pools' ? (
-        <PoolsView
-          pools={pools}
-          loading={poolsLoading}
-          onOpenCreatePool={onOpenCreatePool}
-          onPledge={onPledgePool}
-          onWithdraw={onWithdrawPool}
-          onRefund={onRefundPool}
-          onOpenProfile={onOpenProfile}
-        />
-      ) : (
-        <>
-          {justSavedBanner && (
-            <div
-              role="status"
-              className="flex items-center gap-1.5 border-b border-[#2f3336] bg-[#00ba7c]/10 px-4 py-2 text-[13px] font-medium text-[#00ba7c]"
-            >
-              <Check className="size-4 shrink-0" aria-hidden="true" />
-              <span>Post published</span>
-            </div>
-          )}
+      {justSavedBanner && (
+        <div
+          role="status"
+          className="flex items-center gap-1.5 border-b border-[#2f3336] bg-[#00ba7c]/10 px-4 py-2 text-[13px] font-medium text-[#00ba7c]"
+        >
+          <Check className="size-4 shrink-0" aria-hidden="true" />
+          <span>Post published</span>
+        </div>
+      )}
 
-          {loading && posts.length === 0 ? (
-            <div className="divide-y divide-[#2f3336]">
-              {[0, 1, 2, 3].map((idx) => (
-                <div key={idx} className="flex gap-3 px-4 py-3.5">
-                  <div className="size-10 shrink-0 animate-pulse rounded-full bg-[#16181c]" />
-                  <div className="flex-1 space-y-2">
-                    <div className="h-3.5 w-36 animate-pulse rounded bg-[#16181c]" />
-                    <div className="h-4 w-full animate-pulse rounded bg-[#16181c]" />
-                    <div className="h-4 w-3/4 animate-pulse rounded bg-[#16181c]" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : feedTab === 'media' ? (
-            mediaPosts.length === 0 ? (
-              <div className="px-6 py-16 text-center">
-                <p className="text-[16px] font-bold text-[#e7e9ea]">No media posts yet</p>
-                <p className="mt-1 text-[14px] text-[#71767b]">
-                  Photos and videos shared on Forever appear here.
-                </p>
+      {loading && posts.length === 0 ? (
+        <div className="divide-y divide-[#2f3336]">
+          {[0, 1, 2, 3].map((idx) => (
+            <div key={idx} className="flex gap-3 px-4 py-3.5">
+              <div className="size-10 shrink-0 animate-pulse rounded-full bg-[#16181c]" />
+              <div className="flex-1 space-y-2">
+                <div className="h-3.5 w-36 animate-pulse rounded bg-[#16181c]" />
+                <div className="h-4 w-full animate-pulse rounded bg-[#16181c]" />
+                <div className="h-4 w-3/4 animate-pulse rounded bg-[#16181c]" />
               </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-0.5 bg-black pt-0.5 sm:grid-cols-3">
-                {mediaPosts.map((post) => (
-                  <MediaGridTile key={post.id} post={post} onOpenPost={onOpenPost} />
-                ))}
-              </div>
-            )
-          ) : posts.length === 0 ? (
-            <div className="px-6 py-16 text-center">
-              <p className="text-[16px] font-bold text-[#e7e9ea]">No posts yet</p>
-              <p className="mt-1 text-[14px] text-[#71767b]">
-                Tap the plus button to share something.
-              </p>
             </div>
-          ) : (
-            <ul role="list" className="divide-y divide-[#2f3336]">
-              {posts.map((post) => (
-                <li key={post.id}>
-                  <PostCard
-                    post={post}
-                    isPlayingVideo={playingPostId === post.id}
-                    onPlayVideo={(id) => setPlayingPostId(id)}
-                    onOpenPost={onOpenPost}
-                    onOpenProfile={onOpenProfile}
-                    onLike={onLike}
-                    onBoost={onBoost}
-                    onShare={onShare}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
+          ))}
+        </div>
+      ) : feedTab === 'media' ? (
+        mediaPosts.length === 0 ? (
+          <div className="px-6 py-16 text-center">
+            <p className="text-[16px] font-bold text-[#e7e9ea]">No media posts yet</p>
+            <p className="mt-1 text-[14px] text-[#71767b]">
+              Photos and videos shared on Forever appear here.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-0.5 bg-black pt-0.5 sm:grid-cols-3">
+            {mediaPosts.map((post) => (
+              <MediaGridTile key={post.id} post={post} onOpenPost={onOpenPost} />
+            ))}
+          </div>
+        )
+      ) : posts.length === 0 ? (
+        <div className="px-6 py-16 text-center">
+          <p className="text-[16px] font-bold text-[#e7e9ea]">No posts yet</p>
+          <p className="mt-1 text-[14px] text-[#71767b]">
+            Tap the plus button to share something.
+          </p>
+        </div>
+      ) : (
+        <ul role="list" className="divide-y divide-[#2f3336]">
+          {posts.map((post) => (
+            <li key={post.id}>
+              <PostCard
+                post={post}
+                isPlayingVideo={playingPostId === post.id}
+                onPlayVideo={(id) => setPlayingPostId(id)}
+                onOpenPost={onOpenPost}
+                onOpenProfile={onOpenProfile}
+                onLike={onLike}
+                onShare={onShare}
+                onSubscribeCreator={onSubscribeCreator}
+              />
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   )

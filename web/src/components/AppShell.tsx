@@ -212,7 +212,7 @@ export function AppShell({
               {/* Full-screen pushed views (PostThreadView / other user's ProfileView) */}
               {fullScreenView}
 
-              {/* Full-screen OLED sheets (Compose, Settings, Billing, EditProfile, SaveVault, CreatePool) */}
+              {/* Full-screen OLED sheets (Compose, Settings, Billing, EditProfile, SaveVault, Tip) */}
               {overlays}
 
               {/* Crisp OLED toast notification */}

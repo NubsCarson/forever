@@ -736,7 +736,7 @@ describe("Forever Mobile Backend End-to-End API Integration", () => {
       const rootHtml = await fetch(`${base}/`).then((r) => r.text());
       assert.match(rootHtml, /id='root'>SPA/);
 
-      const spaRoute = await fetch(`${base}/pools/demo`).then((r) => r.text());
+      const spaRoute = await fetch(`${base}/profile/demo`).then((r) => r.text());
       assert.match(spaRoute, /id='root'>SPA/);
 
       const rawResult = await new Promise<{ statusCode: number; body: string }>((resolve, reject) => {

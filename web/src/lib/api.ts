@@ -2,15 +2,12 @@ import type {
   AuthConfigResponse,
   AuthSessionView,
   BillingUsageResponse,
-  BoostAmountCents,
-  BoostPostResponse,
   ChatContact,
   ChatConversationSummary,
   ChatMessageRecord,
-  CreatePoolInput,
-  CreatePoolResponse,
   CreatorEarningsClaimResponse,
   CreatorEarningsResponse,
+  CreatorSubscriptionResponse,
   CreditPackId,
   EncryptedDmEnvelope,
   EncryptedKeyBackup,
@@ -20,17 +17,15 @@ import type {
   FeedTag,
   FollowToggleResponse,
   PlanId,
-  PledgePoolResponse,
-  PoolsListResponse,
   ProfileDetailResponse,
   ProfileUpdateRequest,
-  RefundPoolResponse,
   RelayerReceipt,
   StripeCheckoutResponse,
   SubscriptionPlan,
+  TipAmountCents,
+  TipProfileResponse,
   UserProfile,
   VaultItem,
-  WithdrawPoolResponse,
 } from './types'
 
 const TOKEN_STORAGE_KEY = 'forever_session_token_v1'
@@ -228,6 +223,7 @@ export async function createFeedPost(params: {
   body: string
   tag?: FeedTag
   mediaUrl?: string
+  subscribersOnly?: boolean
 }): Promise<{
   post: FeedPostView
   usage: BillingUsageResponse
@@ -247,48 +243,12 @@ export async function toggleFeedLike(postId: string): Promise<{
   return apiRequest(`/api/feed/${encodeURIComponent(postId)}/like`, { method: 'POST' })
 }
 
-export async function boostFeedPost(
-  postId: string,
-  amountCents: BoostAmountCents = 25,
-): Promise<BoostPostResponse> {
-  return apiRequest(`/api/feed/${encodeURIComponent(postId)}/boost`, {
-    method: 'POST',
-    body: JSON.stringify({ amountCents }),
-  })
-}
-
 export async function fetchMyEarnings(): Promise<CreatorEarningsResponse> {
   return apiRequest('/api/earnings/me')
 }
 
 export async function claimMyEarnings(): Promise<CreatorEarningsClaimResponse> {
   return apiRequest('/api/earnings/claim', { method: 'POST' })
-}
-
-export async function fetchPools(): Promise<PoolsListResponse> {
-  return apiRequest('/api/pools')
-}
-
-export async function createPool(input: CreatePoolInput): Promise<CreatePoolResponse> {
-  return apiRequest('/api/pools', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  })
-}
-
-export async function pledgePool(poolId: string, amountCents: number): Promise<PledgePoolResponse> {
-  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/pledge`, {
-    method: 'POST',
-    body: JSON.stringify({ amountCents }),
-  })
-}
-
-export async function withdrawPool(poolId: string): Promise<WithdrawPoolResponse> {
-  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/withdraw`, { method: 'POST' })
-}
-
-export async function refundPool(poolId: string): Promise<RefundPoolResponse> {
-  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/refund`, { method: 'POST' })
 }
 
 export async function fetchPostComments(postId: string): Promise<{
@@ -334,6 +294,34 @@ export async function updateMyProfile(
 export async function toggleFollowProfile(handle: string): Promise<FollowToggleResponse> {
   const clean = handle.trim().replace(/^@+/, '')
   return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/follow`, { method: 'POST' })
+}
+
+export async function tipProfile(
+  handle: string,
+  amountCents: TipAmountCents,
+  note?: string,
+): Promise<TipProfileResponse> {
+  const clean = handle.trim().replace(/^@+/, '')
+  return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/tip`, {
+    method: 'POST',
+    body: JSON.stringify({ amountCents, ...(note ? { note } : {}) }),
+  })
+}
+
+export async function subscribeToCreator(handle: string): Promise<CreatorSubscriptionResponse> {
+  const clean = handle.trim().replace(/^@+/, '')
+  return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/subscribe`, {
+    method: 'POST',
+  })
+}
+
+export async function cancelCreatorSubscription(
+  handle: string,
+): Promise<CreatorSubscriptionResponse> {
+  const clean = handle.trim().replace(/^@+/, '')
+  return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/subscribe`, {
+    method: 'DELETE',
+  })
 }
 
 export async function fetchChatOverview(): Promise<{

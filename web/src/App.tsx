@@ -5,7 +5,6 @@ import { AuthGateScreen } from './components/AuthGateScreen'
 import { BillingSheet } from './components/BillingSheet'
 import { ChatTab } from './components/ChatTab'
 import { ComposeSheet } from './components/ComposeSheet'
-import { CreatePoolSheet } from './components/CreatePoolSheet'
 import { EditProfileSheet } from './components/EditProfileSheet'
 import { FeedTab, type FeedViewTab } from './components/FeedTab'
 import { ForeverBrandMark } from './components/Icons'
@@ -14,13 +13,13 @@ import { PostThreadView } from './components/PostThreadView'
 import { ProfileView } from './components/ProfileView'
 import { SaveVaultSheet } from './components/SaveVaultSheet'
 import { SettingsDialog } from './components/SettingsDialog'
+import { TipSheet } from './components/TipSheet'
 import { VaultTab } from './components/VaultTab'
 import {
   activateLocalPlan,
   ApiError,
-  boostFeedPost,
+  cancelCreatorSubscription,
   createFeedPost,
-  createPool,
   createSession,
   createStripeCheckout,
   createVaultItem,
@@ -29,21 +28,19 @@ import {
   fetchChatMessages,
   fetchChatOverview,
   fetchFeed,
-  fetchPools,
   fetchProfile,
   fetchSession,
   fetchVault,
   logoutSession,
-  pledgePool,
   purchaseLocalCredits,
-  refundPool,
   registerDeviceChatKey,
   sendEncryptedDm,
   signInWithPrivy,
+  subscribeToCreator,
+  tipProfile,
   toggleFeedLike,
   updateExtraUsagePreference,
   updateMyProfile,
-  withdrawPool,
 } from './lib/api'
 import {
   decryptMessageOnDevice,
@@ -57,13 +54,11 @@ import type {
   AuthConfigResponse,
   AuthSessionView,
   BillingUsageResponse,
-  BoostAmountCents,
   ChatContact,
   ChatConversationSummary,
   ChatMessageRecord,
-  CreatePoolInput,
+  CreatorSubscriptionPriceCents,
   CreditPackId,
-  CrowdfundPool,
   DecryptedChatMessage,
   ExtraCreditPack,
   FeedPostView,
@@ -72,6 +67,7 @@ import type {
   ProfileUpdateRequest,
   SubscriptionPlan,
   TabId,
+  TipAmountCents,
   UserProfile,
   VaultItem,
 } from './lib/types'
@@ -111,9 +107,11 @@ export function App() {
   const [feedLoading, setFeedLoading] = useState(true)
   const [justSavedPost, setJustSavedPost] = useState(false)
 
-  const [pools, setPools] = useState<CrowdfundPool[]>([])
-  const [poolsLoading, setPoolsLoading] = useState(true)
-  const [createPoolOpen, setCreatePoolOpen] = useState(false)
+  const [tipTargetProfile, setTipTargetProfile] = useState<UserProfile | null>(null)
+  const [myProfileMeta, setMyProfileMeta] = useState<{
+    subscriptionsEnabled: boolean
+    subscriptionPriceCents: CreatorSubscriptionPriceCents
+  }>({ subscriptionsEnabled: false, subscriptionPriceCents: 499 })
 
   const [contacts, setContacts] = useState<ChatContact[]>([])
   const [conversations, setConversations] = useState<ChatConversationSummary[]>([])
@@ -207,8 +205,8 @@ export function App() {
       setSaveVaultOpen(false)
       return true
     }
-    if (createPoolOpen) {
-      setCreatePoolOpen(false)
+    if (tipTargetProfile) {
+      setTipTargetProfile(null)
       return true
     }
     if (settingsOpen) {
@@ -321,6 +319,16 @@ export function App() {
       } finally {
         setVaultLoading(false)
       }
+
+      try {
+        const myProf = await fetchProfile(activeSession.handle)
+        setMyProfileMeta({
+          subscriptionsEnabled: Boolean(myProf.profile.subscriptionsEnabled),
+          subscriptionPriceCents: myProf.profile.subscriptionPriceCents ?? 499,
+        })
+      } catch {
+        // ignore profile metadata error
+      }
     },
     [decryptRecords],
   )
@@ -334,28 +342,15 @@ export function App() {
     }
   }, [])
 
-  const refreshPools = useCallback(async () => {
-    try {
-      const res = await fetchPools()
-      setPools(res.pools)
-    } catch {
-      // keep existing pools on transient error
-    } finally {
-      setPoolsLoading(false)
-    }
-  }, [])
-
   useEffect(() => {
     let active = true
     const boot = async () => {
-      const [configResult, sessionResult, plansResult, feedResult, poolsResult] =
-        await Promise.allSettled([
-          fetchAuthConfig(),
-          fetchSession(),
-          fetchBillingPlans(),
-          fetchFeed(),
-          fetchPools(),
-        ])
+      const [configResult, sessionResult, plansResult, feedResult] = await Promise.allSettled([
+        fetchAuthConfig(),
+        fetchSession(),
+        fetchBillingPlans(),
+        fetchFeed(),
+      ])
 
       if (!active) return
 
@@ -370,11 +365,6 @@ export function App() {
         setPosts(feedResult.value.items)
       }
       setFeedLoading(false)
-
-      if (poolsResult.status === 'fulfilled') {
-        setPools(poolsResult.value.pools)
-      }
-      setPoolsLoading(false)
 
       if (
         sessionResult.status === 'fulfilled' &&
@@ -414,7 +404,7 @@ export function App() {
     setUsage(created.billing)
     setProfileRefreshKey((k) => k + 1)
     announce(`Signed in as ${created.session.handle}`)
-    await Promise.all([refreshFeed(), refreshPools(), loadAuthenticatedData(created.session)])
+    await Promise.all([refreshFeed(), loadAuthenticatedData(created.session)])
   }
 
   const handleLocalSignIn = async (params: { handle: string; displayName: string }) => {
@@ -459,13 +449,32 @@ export function App() {
     setComposeOpen(false)
     setEditProfileOpen(false)
     setSaveVaultOpen(false)
-    setCreatePoolOpen(false)
+    setTipTargetProfile(null)
     setBillingOpen(false)
     announce('Signed out')
   }
 
-  const handlePublishPost = async (params: { body: string; mediaFile?: File | null }) => {
+  const handlePublishPost = async (params: {
+    body: string
+    mediaFile?: File | null
+    subscribersOnly?: boolean
+    subscriptionPriceCents?: CreatorSubscriptionPriceCents
+  }) => {
     try {
+      if (params.subscribersOnly && !myProfileMeta.subscriptionsEnabled) {
+        const targetPrice = params.subscriptionPriceCents ?? myProfileMeta.subscriptionPriceCents
+        const profRes = await updateMyProfile({
+          subscriptionsEnabled: true,
+          subscriptionPriceCents: targetPrice,
+        })
+        setEditingProfile(profRes.profile)
+        setMyProfileMeta({
+          subscriptionsEnabled: profRes.profile.subscriptionsEnabled,
+          subscriptionPriceCents: profRes.profile.subscriptionPriceCents,
+        })
+        setProfileRefreshKey((k) => k + 1)
+      }
+
       let mediaUrl: string | undefined
       let tag: FeedTag = 'Community'
       let uploadedMime: string | undefined
@@ -493,6 +502,7 @@ export function App() {
         body: params.body,
         tag,
         ...(mediaUrl ? { mediaUrl } : {}),
+        ...(params.subscribersOnly ? { subscribersOnly: true } : {}),
       })
       const createdPost: FeedPostView = uploadedMime
         ? {
@@ -548,32 +558,71 @@ export function App() {
     }
   }
 
-  const handleBoostPost = useCallback(
-    async (postId: string, amountCents: BoostAmountCents) => {
+  const handleTipProfile = useCallback(
+    async (handle: string, amountCents: TipAmountCents, note?: string) => {
       try {
-        const res = await boostFeedPost(postId, amountCents)
+        const res = await tipProfile(handle, amountCents, note)
         tapHaptic('medium')
-        setPosts((prev) =>
-          prev.map((post) =>
-            post.id === res.postId
-              ? { ...post, boostsCount: res.boostsCount, boostedCents: res.boostedCents }
-              : post,
-          ),
-        )
         setUsage(res.usage)
-        showToast(`Boosted ${formatCentsUsd(res.amountCents)}`)
-        announce(`Boosted post with ${formatCentsUsd(res.amountCents)}`)
+        showToast(`Sent ${formatCentsUsd(res.tip.amountCents)} tip to ${res.tip.creatorHandle}`)
+        announce(`Sent tip to ${res.tip.creatorHandle}`)
       } catch (err) {
         if (err instanceof ApiError && err.status === 402) {
+          setTipTargetProfile(null)
           openBilling('credits')
-          showToast('Add Extra Credits to boost')
+          showToast('Add Extra Credits to send a tip')
         } else {
-          showToast(err instanceof Error ? err.message : 'Unable to boost post right now.')
+          showToast(err instanceof Error ? err.message : 'Unable to send tip right now.')
         }
         throw err
       }
     },
     [announce, openBilling, showToast],
+  )
+
+  const handleSubscribeCreator = useCallback(
+    async (handle: string) => {
+      try {
+        const res = await subscribeToCreator(handle)
+        tapHaptic('medium')
+        setUsage(res.usage)
+        await refreshFeed()
+        setProfileRefreshKey((k) => k + 1)
+        showToast(
+          res.alreadySubscribed
+            ? `Subscribed to ${res.creatorHandle}`
+            : `Subscribed to ${res.creatorHandle} · ${formatCentsUsd(res.priceCents)}/mo`,
+        )
+        announce(`Subscribed to ${res.creatorHandle}`)
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 402) {
+          openBilling('credits')
+          showToast('Add Extra Credits to subscribe')
+        } else {
+          showToast(err instanceof Error ? err.message : 'Unable to subscribe right now.')
+        }
+        throw err
+      }
+    },
+    [announce, openBilling, refreshFeed, showToast],
+  )
+
+  const handleCancelCreatorSubscription = useCallback(
+    async (handle: string) => {
+      try {
+        const res = await cancelCreatorSubscription(handle)
+        tapHaptic('light')
+        setUsage(res.usage)
+        await refreshFeed()
+        setProfileRefreshKey((k) => k + 1)
+        showToast(`Subscription to ${res.creatorHandle} canceled`)
+        announce(`Canceled subscription to ${res.creatorHandle}`)
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to cancel subscription right now.')
+        throw err
+      }
+    },
+    [announce, refreshFeed, showToast],
   )
 
   const handleSharePost = useCallback(
@@ -603,73 +652,26 @@ export function App() {
     const res = await updateMyProfile(input)
     setSession(res.session)
     setEditingProfile(res.profile)
+    setMyProfileMeta({
+      subscriptionsEnabled: res.profile.subscriptionsEnabled,
+      subscriptionPriceCents: res.profile.subscriptionPriceCents,
+    })
     setProfileRefreshKey((k) => k + 1)
-    void Promise.all([refreshFeed(), refreshPools()])
+    void refreshFeed()
     showToast('Profile updated')
     announce('Profile updated')
   }
 
-  const upsertPool = useCallback((updatedPool: CrowdfundPool) => {
-    setPools((prev) => {
-      const idx = prev.findIndex((p) => p.id === updatedPool.id)
-      if (idx === -1) return [updatedPool, ...prev]
-      const next = [...prev]
-      next[idx] = updatedPool
-      return next
+  const handleToggleMySubscriptions = async (enabled: boolean) => {
+    const res = await updateMyProfile({ subscriptionsEnabled: enabled })
+    setSession(res.session)
+    setEditingProfile(res.profile)
+    setMyProfileMeta({
+      subscriptionsEnabled: res.profile.subscriptionsEnabled,
+      subscriptionPriceCents: res.profile.subscriptionPriceCents,
     })
-  }, [])
-
-  const handleCreatePool = async (input: CreatePoolInput) => {
-    const res = await createPool(input)
-    tapHaptic('medium')
-    setPools((prev) => [res.pool, ...prev])
-    showToast('Pool created')
-    announce(`Pool ${res.pool.title} created`)
-  }
-
-  const handlePledgePool = async (poolId: string, amountCents: number) => {
-    try {
-      const res = await pledgePool(poolId, amountCents)
-      tapHaptic('medium')
-      upsertPool(res.pool)
-      setUsage(res.usage)
-      if (res.graduated) {
-        showToast('Pool 100% funded!')
-      } else if (res.cappedToRemaining) {
-        showToast(`Pledged ${formatCentsUsd(res.chargedCents)} (goal reached)`)
-      } else {
-        showToast(`Pledged ${formatCentsUsd(res.chargedCents)}`)
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 402) {
-        openBilling('credits')
-        showToast('Add Extra Credits to pledge')
-      } else {
-        showToast(err instanceof Error ? err.message : 'Unable to pledge right now.')
-      }
-    }
-  }
-
-  const handleWithdrawPool = async (poolId: string) => {
-    try {
-      const res = await withdrawPool(poolId)
-      upsertPool(res.pool)
-      setUsage(res.usage)
-      showToast(`Refunded ${formatCentsUsd(res.refundedCents)} to Extra Credits`)
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to withdraw pledge right now.')
-    }
-  }
-
-  const handleRefundPool = async (poolId: string) => {
-    try {
-      const res = await refundPool(poolId)
-      upsertPool(res.pool)
-      setUsage(res.usage)
-      showToast(`Refunded ${formatCentsUsd(res.refundedCents)} to Extra Credits`)
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to claim refund right now.')
-    }
+    setProfileRefreshKey((k) => k + 1)
+    showToast(enabled ? 'Creator Subscriptions enabled' : 'Creator Subscriptions paused')
   }
 
   const handleMessageUser = useCallback(
@@ -848,10 +850,10 @@ export function App() {
         onBack={popNav}
         onOpenProfile={pushProfile}
         onLike={handleLikePost}
-        onBoost={handleBoostPost}
         onShare={handleSharePost}
         onCommentCreated={handleCommentCreated}
         onNeedSubscribe={(tab) => openBilling(tab)}
+        onSubscribeCreator={handleSubscribeCreator}
       />
     ) : topOverlay?.kind === 'profile' ? (
       <ProfileView
@@ -867,12 +869,15 @@ export function App() {
           setEditingProfile(prof)
           setEditProfileOpen(true)
         }}
+        onOpenTip={(prof) => setTipTargetProfile(prof)}
+        onSubscribeCreator={handleSubscribeCreator}
+        onCancelCreatorSubscription={handleCancelCreatorSubscription}
+        onToggleMySubscriptions={handleToggleMySubscriptions}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenBilling={openBilling}
         onUsageUpdated={setUsage}
         onShowToast={showToast}
         onLike={handleLikePost}
-        onBoost={handleBoostPost}
         onShare={handleSharePost}
       />
     ) : undefined
@@ -897,7 +902,7 @@ export function App() {
         fullScreenView={fullScreenView}
         toastMessage={toastMessage}
         floatingAction={
-          activeTab === 'feed' && feedTab !== 'pools' ? (
+          activeTab === 'feed' ? (
             <button
               type="button"
               onClick={() => {
@@ -917,14 +922,20 @@ export function App() {
               open={composeOpen}
               session={session}
               isSubscribed={isSubscribed}
+              creatorSubscriptionsEnabled={myProfileMeta.subscriptionsEnabled}
+              creatorSubscriptionPriceCents={myProfileMeta.subscriptionPriceCents}
               onOpenChange={setComposeOpen}
               onNeedSubscribe={() => openBilling('plans')}
               onPublish={handlePublishPost}
             />
-            <CreatePoolSheet
-              open={createPoolOpen}
-              onOpenChange={setCreatePoolOpen}
-              onCreatePool={handleCreatePool}
+            <TipSheet
+              open={tipTargetProfile !== null}
+              creator={tipTargetProfile}
+              extraCreditsDisplay={usage?.extraCreditsDisplay ?? '$0.00'}
+              onOpenChange={(open) => {
+                if (!open) setTipTargetProfile(null)
+              }}
+              onSendTip={handleTipProfile}
             />
             <SaveVaultSheet
               open={saveVaultOpen}
@@ -969,18 +980,12 @@ export function App() {
             onFeedTabChange={setFeedTab}
             posts={posts}
             loading={feedLoading}
-            pools={pools}
-            poolsLoading={poolsLoading}
             justSavedBanner={justSavedPost}
             onOpenPost={pushPost}
             onOpenProfile={pushProfile}
             onLike={handleLikePost}
-            onBoost={handleBoostPost}
             onShare={handleSharePost}
-            onOpenCreatePool={() => setCreatePoolOpen(true)}
-            onPledgePool={handlePledgePool}
-            onWithdrawPool={handleWithdrawPool}
-            onRefundPool={handleRefundPool}
+            onSubscribeCreator={handleSubscribeCreator}
           />
         )}
 
@@ -1028,12 +1033,12 @@ export function App() {
               setEditingProfile(prof)
               setEditProfileOpen(true)
             }}
+            onToggleMySubscriptions={handleToggleMySubscriptions}
             onOpenSettings={() => setSettingsOpen(true)}
             onOpenBilling={openBilling}
             onUsageUpdated={setUsage}
             onShowToast={showToast}
             onLike={handleLikePost}
-            onBoost={handleBoostPost}
             onShare={handleSharePost}
           />
         )}

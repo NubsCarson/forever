@@ -1,155 +1,255 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type {
-  BoostAmountCents,
-  BoostPostResponse,
-  CreatorBoostEvent,
   CreatorEarningsClaimResponse,
   CreatorEarningsResponse,
+  CreatorSubscriptionPriceCents,
+  CreatorSubscriptionResponse,
+  ProfileTipEvent,
+  TipAmountCents,
+  TipProfileResponse,
 } from "../shared/types.js";
 import type { UserRecord } from "./auth.js";
 import { BillingEngine } from "./billing.js";
 import { FeedService } from "./feed.js";
-import { readJsonFile, writeJsonFileAtomic } from "./storage.js";
+import { readJsonFile, stripDashes, writeJsonFileAtomic } from "./storage.js";
 
 /**
- * Subscriber-Funded Creator Earnings & 1-Tap Post Boosts Service:
- * - Direct boosts draw strictly from prepaid Extra Usage credits (90% creator / 10% platform).
+ * Creator Monetization & Earnings Service:
+ * - Profile tips and monthly creator subscriptions draw strictly from prepaid Extra Usage credits
+ *   (90% creator earnings / 10% platform fee, fail-closed HTTP 402 if insufficient balance).
  * - Monthly creator pool distributes 25% of real prepaid monthly net subscriber revenue strictly
  *   proportionally to verified active subscribers' likes and replies (zero fake baseline cohorts).
  */
 
-export const ALLOWED_BOOST_AMOUNTS_CENTS: readonly BoostAmountCents[] = [25, 100, 500];
-export const CREATOR_BOOST_SHARE_RATIO = 0.9;
+export const ALLOWED_TIP_AMOUNTS_CENTS: readonly TipAmountCents[] = [200, 500, 1000, 2500];
+export const ALLOWED_SUBSCRIPTION_PRICES_CENTS: readonly CreatorSubscriptionPriceCents[] = [
+  299, 499, 999,
+];
+export const DEFAULT_SUBSCRIPTION_PRICE_CENTS: CreatorSubscriptionPriceCents = 499;
+export const CREATOR_DIRECT_SHARE_RATIO = 0.9;
+export const CREATOR_SUBSCRIPTION_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 export const SUBSCRIBER_LIKE_SCORE_WEIGHT = 1;
 export const SUBSCRIBER_REPLY_SCORE_WEIGHT = 3;
 
-interface StoredBoostRecord {
+interface StoredTipRecord {
   id: string;
-  postId: string;
   creatorHandle: string;
   fromHandle: string;
   fromUserId: string;
   amountCents: number;
   creatorShareCents: number;
   platformFeeCents: number;
+  note?: string;
   createdAt: string;
 }
 
+export interface StoredCreatorSubscriptionRecord {
+  id: string;
+  subscriberUserId: string;
+  subscriberHandle: string;
+  creatorHandle: string;
+  priceCents: number;
+  creatorShareCents: number;
+  platformFeeCents: number;
+  startedAt: string;
+  expiresAt: string;
+  canceledAt: string | null;
+}
+
+interface CreatorClaimLedger {
+  claimedTipsCents: number;
+  claimedSubscriptionsCents: number;
+  claimedPoolCents: number;
+  claimedTotalCents: number;
+  lastClaimedAt: string | null;
+}
+
+type PaymentErrorResult = {
+  ok: false;
+  statusCode: number;
+  error: string;
+  requiredCents?: number;
+  availableCents?: number;
+};
+
+function splitCreatorRevenue(amountCents: number): {
+  creatorShareCents: number;
+  platformFeeCents: number;
+} {
+  const creatorShareCents = Math.floor(amountCents * CREATOR_DIRECT_SHARE_RATIO);
+  return {
+    creatorShareCents,
+    platformFeeCents: amountCents - creatorShareCents,
+  };
+}
+
+function isSubscriptionActiveAt(sub: StoredCreatorSubscriptionRecord, nowMs: number): boolean {
+  if (sub.canceledAt) return false;
+  const expiresMs = Date.parse(sub.expiresAt);
+  return Number.isFinite(expiresMs) && expiresMs > nowMs;
+}
+
 export class CreatorEarningsService {
-  private readonly dataFilePath: string | null;
+  private readonly earningsFilePath: string | null;
+  private readonly subscriptionsFilePath: string | null;
   private readonly billing: BillingEngine;
   private readonly feed: FeedService;
-  private boosts: StoredBoostRecord[] = [];
-  private readonly claimsByHandle = new Map<
-    string,
-    {
-      claimedBoostCents: number;
-      claimedPoolCents: number;
-      claimedTotalCents: number;
-      lastClaimedAt: string | null;
-    }
-  >();
+  private tips: StoredTipRecord[] = [];
+  private subscriptions: StoredCreatorSubscriptionRecord[] = [];
+  private readonly claimsByHandle = new Map<string, CreatorClaimLedger>();
 
   constructor(billing: BillingEngine, feed: FeedService, dataDir?: string) {
     this.billing = billing;
     this.feed = feed;
-    this.dataFilePath = dataDir ? path.join(dataDir, "earnings.json") : null;
+    this.earningsFilePath = dataDir ? path.join(dataDir, "earnings.json") : null;
+    this.subscriptionsFilePath = dataDir ? path.join(dataDir, "subscriptions.json") : null;
     this.loadFromDisk();
   }
 
   private loadFromDisk(): void {
-    const parsed = readJsonFile<{
-      boosts?: StoredBoostRecord[];
-      claimsByHandle?: Record<
-        string,
-        {
-          claimedBoostCents?: number;
-          claimedPoolCents?: number;
-          claimedTotalCents?: number;
-          lastClaimedAt?: string | null;
-        }
-      >;
-    }>(this.dataFilePath);
-    if (!parsed) return;
+    const parsedEarnings = readJsonFile<{
+      tips?: StoredTipRecord[];
+      claimsByHandle?: Record<string, Partial<CreatorClaimLedger>>;
+    }>(this.earningsFilePath);
 
-    if (Array.isArray(parsed.boosts)) {
-      this.boosts = parsed.boosts.filter(
-        (b): b is StoredBoostRecord =>
-          Boolean(b) &&
-          typeof b.id === "string" &&
-          typeof b.postId === "string" &&
-          typeof b.creatorHandle === "string" &&
-          typeof b.amountCents === "number" &&
-          typeof b.creatorShareCents === "number",
-      );
-    }
-    if (parsed.claimsByHandle && typeof parsed.claimsByHandle === "object") {
-      for (const [handleKey, ledger] of Object.entries(parsed.claimsByHandle)) {
-        if (ledger && typeof ledger === "object") {
-          const claimedBoostCents = Math.max(0, Math.floor(Number(ledger.claimedBoostCents) || 0));
-          const claimedPoolCents = Math.max(0, Math.floor(Number(ledger.claimedPoolCents) || 0));
-          const claimedTotalCents = Math.max(
-            claimedBoostCents + claimedPoolCents,
-            Math.floor(Number(ledger.claimedTotalCents) || 0),
-          );
-          this.claimsByHandle.set(handleKey.toLowerCase(), {
-            claimedBoostCents,
-            claimedPoolCents,
-            claimedTotalCents,
-            lastClaimedAt: typeof ledger.lastClaimedAt === "string" ? ledger.lastClaimedAt : null,
-          });
+    if (parsedEarnings) {
+      if (Array.isArray(parsedEarnings.tips)) {
+        this.tips = parsedEarnings.tips.filter(
+          (t): t is StoredTipRecord =>
+            Boolean(t) &&
+            typeof t.id === "string" &&
+            typeof t.creatorHandle === "string" &&
+            typeof t.fromHandle === "string" &&
+            typeof t.amountCents === "number" &&
+            typeof t.creatorShareCents === "number",
+        );
+      }
+      if (parsedEarnings.claimsByHandle && typeof parsedEarnings.claimsByHandle === "object") {
+        for (const [handleKey, ledger] of Object.entries(parsedEarnings.claimsByHandle)) {
+          if (ledger && typeof ledger === "object") {
+            const claimedTipsCents = Math.max(0, Math.floor(Number(ledger.claimedTipsCents) || 0));
+            const claimedSubscriptionsCents = Math.max(
+              0,
+              Math.floor(Number(ledger.claimedSubscriptionsCents) || 0),
+            );
+            const claimedPoolCents = Math.max(0, Math.floor(Number(ledger.claimedPoolCents) || 0));
+            const claimedTotalCents = Math.max(
+              claimedTipsCents + claimedSubscriptionsCents + claimedPoolCents,
+              Math.floor(Number(ledger.claimedTotalCents) || 0),
+            );
+            this.claimsByHandle.set(handleKey.toLowerCase(), {
+              claimedTipsCents,
+              claimedSubscriptionsCents,
+              claimedPoolCents,
+              claimedTotalCents,
+              lastClaimedAt: typeof ledger.lastClaimedAt === "string" ? ledger.lastClaimedAt : null,
+            });
+          }
         }
       }
     }
+
+    const parsedSubs = readJsonFile<{
+      subscriptions?: StoredCreatorSubscriptionRecord[];
+    }>(this.subscriptionsFilePath);
+
+    if (parsedSubs && Array.isArray(parsedSubs.subscriptions)) {
+      this.subscriptions = parsedSubs.subscriptions
+        .filter(
+          (s): s is StoredCreatorSubscriptionRecord =>
+            Boolean(s) &&
+            typeof s.id === "string" &&
+            typeof s.subscriberHandle === "string" &&
+            typeof s.creatorHandle === "string" &&
+            typeof s.priceCents === "number" &&
+            typeof s.creatorShareCents === "number" &&
+            typeof s.expiresAt === "string",
+        )
+        .map((s) => ({
+          ...s,
+          canceledAt: typeof s.canceledAt === "string" ? s.canceledAt : null,
+        }));
+    }
   }
 
-  private persistToDisk(): void {
-    writeJsonFileAtomic(this.dataFilePath, {
-      boosts: this.boosts,
+  private persistEarningsToDisk(): void {
+    writeJsonFileAtomic(this.earningsFilePath, {
+      tips: this.tips,
       claimsByHandle: Object.fromEntries(this.claimsByHandle.entries()),
     });
   }
 
-  public async boostPost(
-    user: UserRecord,
-    postId: string,
-    rawAmountCents?: unknown,
-  ): Promise<
-    | BoostPostResponse
-    | {
-        ok: false;
-        statusCode: number;
-        error: string;
-        requiredCents?: number;
-        availableCents?: number;
+  private persistSubscriptionsToDisk(): void {
+    writeJsonFileAtomic(this.subscriptionsFilePath, {
+      subscriptions: this.subscriptions,
+    });
+  }
+
+  public getActiveSubscription(
+    viewerHandle: string | null | undefined,
+    creatorHandle: string,
+    nowMs = Date.now(),
+  ): StoredCreatorSubscriptionRecord | null {
+    if (!viewerHandle) return null;
+    const viewerLower = viewerHandle.toLowerCase();
+    const creatorLower = creatorHandle.toLowerCase();
+    return (
+      this.subscriptions.find(
+        (s) =>
+          s.subscriberHandle.toLowerCase() === viewerLower &&
+          s.creatorHandle.toLowerCase() === creatorLower &&
+          isSubscriptionActiveAt(s, nowMs),
+      ) || null
+    );
+  }
+
+  public isActiveCreatorSubscriber(
+    viewerHandle: string | null | undefined,
+    creatorHandle: string,
+    nowMs = Date.now(),
+  ): boolean {
+    return this.getActiveSubscription(viewerHandle, creatorHandle, nowMs) !== null;
+  }
+
+  public countActiveSubscribers(creatorHandle: string, nowMs = Date.now()): number {
+    const creatorLower = creatorHandle.toLowerCase();
+    const unique = new Set<string>();
+    for (const sub of this.subscriptions) {
+      if (sub.creatorHandle.toLowerCase() === creatorLower && isSubscriptionActiveAt(sub, nowMs)) {
+        unique.add(sub.subscriberHandle.toLowerCase());
       }
-  > {
-    let amountCents: BoostAmountCents;
-    if (rawAmountCents === undefined || rawAmountCents === null) {
-      amountCents = 25;
-    } else if (
-      typeof rawAmountCents === "number" &&
-      Number.isInteger(rawAmountCents) &&
-      ALLOWED_BOOST_AMOUNTS_CENTS.includes(rawAmountCents as BoostAmountCents)
+    }
+    return unique.size;
+  }
+
+  public tipProfile(
+    user: UserRecord,
+    creatorHandle: string,
+    rawAmountCents: unknown,
+    rawNote?: unknown,
+  ): TipProfileResponse | PaymentErrorResult {
+    if (
+      typeof rawAmountCents !== "number" ||
+      !Number.isInteger(rawAmountCents) ||
+      !ALLOWED_TIP_AMOUNTS_CENTS.includes(rawAmountCents as TipAmountCents)
     ) {
-      amountCents = rawAmountCents as BoostAmountCents;
-    } else {
       return {
         ok: false,
         statusCode: 400,
-        error: "Invalid boost amount. Choose $0.25 (25), $1.00 (100), or $5.00 (500).",
+        error: "Invalid tip amount. Choose $2 (200), $5 (500), $10 (1000), or $25 (2500).",
       };
     }
+    const amountCents = rawAmountCents as TipAmountCents;
 
-    const post = await this.feed.getPostById(postId, user);
-    if (!post) {
-      return { ok: false, statusCode: 404, error: "Post not found" };
+    if (creatorHandle.toLowerCase() === user.handle.toLowerCase()) {
+      return { ok: false, statusCode: 400, error: "You cannot tip your own profile." };
     }
 
-    if (post.authorHandle.toLowerCase() === user.handle.toLowerCase()) {
-      return { ok: false, statusCode: 400, error: "You cannot boost your own post." };
+    if (rawNote !== undefined && rawNote !== null && typeof rawNote !== "string") {
+      return { ok: false, statusCode: 400, error: "Tip note must be text." };
     }
+    const cleanNote = typeof rawNote === "string" ? stripDashes(rawNote).slice(0, 140) : "";
 
     const debit = this.billing.debitExtraCredits(user.userId, amountCents);
     if (!debit.ok) {
@@ -162,39 +262,156 @@ export class CreatorEarningsService {
       };
     }
 
-    const creatorShareCents = Math.floor(amountCents * CREATOR_BOOST_SHARE_RATIO);
-    const platformFeeCents = amountCents - creatorShareCents;
-
-    this.boosts.unshift({
-      id: `bst_${crypto.randomBytes(8).toString("hex")}`,
-      postId: post.id,
-      creatorHandle: post.authorHandle.toLowerCase(),
+    const { creatorShareCents, platformFeeCents } = splitCreatorRevenue(amountCents);
+    const createdAt = new Date().toISOString();
+    const record: StoredTipRecord = {
+      id: `tip_${crypto.randomBytes(8).toString("hex")}`,
+      creatorHandle,
       fromHandle: user.handle,
       fromUserId: user.userId,
       amountCents,
       creatorShareCents,
       platformFeeCents,
-      createdAt: new Date().toISOString(),
-    });
-    this.persistToDisk();
+      ...(cleanNote ? { note: cleanNote } : {}),
+      createdAt,
+    };
 
-    const updatedPostBoosts = this.feed.recordBoostOnPost(post.id, amountCents);
+    this.tips.unshift(record);
+    this.persistEarningsToDisk();
+
+    const tip: ProfileTipEvent = {
+      id: record.id,
+      creatorHandle: record.creatorHandle,
+      fromHandle: record.fromHandle,
+      amountCents: record.amountCents,
+      creatorShareCents: record.creatorShareCents,
+      ...(record.note ? { note: record.note } : {}),
+      createdAt: record.createdAt,
+    };
 
     return {
       ok: true,
-      postId: post.id,
-      boostsCount: updatedPostBoosts.boostsCount,
-      boostedCents: updatedPostBoosts.boostedCents,
-      amountCents,
-      creatorShareCents,
+      tip,
       platformFeeCents,
       usage: debit.usage,
     };
   }
 
+  public subscribeToCreator(
+    user: UserRecord,
+    creatorHandle: string,
+    priceCents: CreatorSubscriptionPriceCents,
+    nowMs = Date.now(),
+  ): CreatorSubscriptionResponse | PaymentErrorResult {
+    if (creatorHandle.toLowerCase() === user.handle.toLowerCase()) {
+      return { ok: false, statusCode: 400, error: "You cannot subscribe to your own profile." };
+    }
+
+    if (!ALLOWED_SUBSCRIPTION_PRICES_CENTS.includes(priceCents)) {
+      return { ok: false, statusCode: 400, error: "Invalid subscription tier price." };
+    }
+
+    const existing = this.getActiveSubscription(user.handle, creatorHandle, nowMs);
+    if (existing) {
+      return {
+        ok: true,
+        creatorHandle,
+        isSubscribedToCreator: true,
+        alreadySubscribed: true,
+        subscribersCount: this.countActiveSubscribers(creatorHandle, nowMs),
+        priceCents: existing.priceCents,
+        creatorShareCents: 0,
+        platformFeeCents: 0,
+        expiresAt: existing.expiresAt,
+        usage: this.billing.getUsage(user.userId),
+      };
+    }
+
+    const debit = this.billing.debitExtraCredits(user.userId, priceCents);
+    if (!debit.ok) {
+      return {
+        ok: false,
+        statusCode: debit.statusCode,
+        error: debit.error,
+        requiredCents: debit.requiredCents,
+        availableCents: debit.availableCents,
+      };
+    }
+
+    const { creatorShareCents, platformFeeCents } = splitCreatorRevenue(priceCents);
+    const startedAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + CREATOR_SUBSCRIPTION_WINDOW_MS).toISOString();
+
+    this.subscriptions.unshift({
+      id: `csub_${crypto.randomBytes(8).toString("hex")}`,
+      subscriberUserId: user.userId,
+      subscriberHandle: user.handle,
+      creatorHandle,
+      priceCents,
+      creatorShareCents,
+      platformFeeCents,
+      startedAt,
+      expiresAt,
+      canceledAt: null,
+    });
+    this.persistSubscriptionsToDisk();
+
+    return {
+      ok: true,
+      creatorHandle,
+      isSubscribedToCreator: true,
+      subscribersCount: this.countActiveSubscribers(creatorHandle, nowMs),
+      priceCents,
+      creatorShareCents,
+      platformFeeCents,
+      expiresAt,
+      usage: debit.usage,
+    };
+  }
+
+  public cancelCreatorSubscription(
+    user: UserRecord,
+    creatorHandle: string,
+    fallbackPriceCents: number,
+    nowMs = Date.now(),
+  ): CreatorSubscriptionResponse {
+    const viewerLower = user.handle.toLowerCase();
+    const creatorLower = creatorHandle.toLowerCase();
+    const canceledIso = new Date(nowMs).toISOString();
+    let changed = false;
+
+    for (const sub of this.subscriptions) {
+      if (
+        sub.subscriberHandle.toLowerCase() === viewerLower &&
+        sub.creatorHandle.toLowerCase() === creatorLower &&
+        isSubscriptionActiveAt(sub, nowMs)
+      ) {
+        sub.canceledAt = canceledIso;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.persistSubscriptionsToDisk();
+    }
+
+    return {
+      ok: true,
+      creatorHandle,
+      isSubscribedToCreator: false,
+      subscribersCount: this.countActiveSubscribers(creatorHandle, nowMs),
+      priceCents: fallbackPriceCents,
+      creatorShareCents: 0,
+      platformFeeCents: 0,
+      expiresAt: null,
+      usage: this.billing.getUsage(user.userId),
+    };
+  }
+
   private async computeEarningsDetail(handle: string): Promise<{
     response: CreatorEarningsResponse;
-    unclaimedBoostCents: number;
+    unclaimedTipsCents: number;
+    unclaimedSubscriptionsCents: number;
     unclaimedPoolCents: number;
   }> {
     const creatorKey = handle.toLowerCase();
@@ -216,19 +433,27 @@ export class CreatorEarningsService {
           )
         : 0;
 
-    const creatorBoosts = this.boosts.filter((b) => b.creatorHandle.toLowerCase() === creatorKey);
-    const directBoostsCents = creatorBoosts.reduce((sum, b) => sum + b.creatorShareCents, 0);
-    const recentBoosts: CreatorBoostEvent[] = creatorBoosts.slice(0, 25).map((b) => ({
-      id: b.id,
-      postId: b.postId,
-      fromHandle: b.fromHandle,
-      amountCents: b.amountCents,
-      creatorShareCents: b.creatorShareCents,
-      createdAt: b.createdAt,
+    const creatorTips = this.tips.filter((t) => t.creatorHandle.toLowerCase() === creatorKey);
+    const tipsCents = creatorTips.reduce((sum, t) => sum + t.creatorShareCents, 0);
+    const recentTips: ProfileTipEvent[] = creatorTips.slice(0, 25).map((t) => ({
+      id: t.id,
+      creatorHandle: t.creatorHandle,
+      fromHandle: t.fromHandle,
+      amountCents: t.amountCents,
+      creatorShareCents: t.creatorShareCents,
+      ...(t.note ? { note: t.note } : {}),
+      createdAt: t.createdAt,
     }));
 
+    const creatorSubs = this.subscriptions.filter(
+      (s) => s.creatorHandle.toLowerCase() === creatorKey,
+    );
+    const subscriptionsCents = creatorSubs.reduce((sum, s) => sum + s.creatorShareCents, 0);
+    const activeSubscribersCount = this.countActiveSubscribers(handle);
+
     const ledger = this.claimsByHandle.get(creatorKey) || {
-      claimedBoostCents: 0,
+      claimedTipsCents: 0,
+      claimedSubscriptionsCents: 0,
       claimedPoolCents: 0,
       claimedTotalCents: 0,
       lastClaimedAt: null,
@@ -243,7 +468,11 @@ export class CreatorEarningsService {
       monthlyPoolTotalCents - totalPoolClaimedAllCreators,
     );
 
-    const unclaimedBoostCents = Math.max(0, directBoostsCents - ledger.claimedBoostCents);
+    const unclaimedTipsCents = Math.max(0, tipsCents - ledger.claimedTipsCents);
+    const unclaimedSubscriptionsCents = Math.max(
+      0,
+      subscriptionsCents - ledger.claimedSubscriptionsCents,
+    );
     const unclaimedPoolCents = Math.min(
       remainingGlobalPoolCents,
       Math.max(0, estimatedMonthlyPoolShareCents - ledger.claimedPoolCents),
@@ -256,13 +485,19 @@ export class CreatorEarningsService {
         subscriberVerifiedReplies: mine.replies,
         monthlyPoolTotalCents,
         estimatedMonthlyPoolShareCents,
-        directBoostsCents,
+        tipsCents,
+        subscriptionsCents,
+        activeSubscribersCount,
         claimedCents: ledger.claimedTotalCents,
-        claimableCents: Math.max(0, unclaimedBoostCents + unclaimedPoolCents),
-        recentBoosts,
+        claimableCents: Math.max(
+          0,
+          unclaimedTipsCents + unclaimedSubscriptionsCents + unclaimedPoolCents,
+        ),
+        recentTips,
         payoutMode: "extra-usage-credits",
       },
-      unclaimedBoostCents,
+      unclaimedTipsCents,
+      unclaimedSubscriptionsCents,
       unclaimedPoolCents,
     };
   }
@@ -275,25 +510,29 @@ export class CreatorEarningsService {
     user: UserRecord,
   ): Promise<CreatorEarningsClaimResponse | { ok: false; statusCode: number; error: string }> {
     const detail = await this.computeEarningsDetail(user.handle);
-    const claimAmount = detail.unclaimedBoostCents + detail.unclaimedPoolCents;
+    const claimAmount =
+      detail.unclaimedTipsCents + detail.unclaimedSubscriptionsCents + detail.unclaimedPoolCents;
     if (claimAmount <= 0) {
       return { ok: false, statusCode: 400, error: "No claimable earnings yet." };
     }
 
     const creatorKey = user.handle.toLowerCase();
     const ledger = this.claimsByHandle.get(creatorKey) || {
-      claimedBoostCents: 0,
+      claimedTipsCents: 0,
+      claimedSubscriptionsCents: 0,
       claimedPoolCents: 0,
       claimedTotalCents: 0,
       lastClaimedAt: null,
     };
 
-    ledger.claimedBoostCents += detail.unclaimedBoostCents;
+    ledger.claimedTipsCents += detail.unclaimedTipsCents;
+    ledger.claimedSubscriptionsCents += detail.unclaimedSubscriptionsCents;
     ledger.claimedPoolCents += detail.unclaimedPoolCents;
-    ledger.claimedTotalCents = ledger.claimedBoostCents + ledger.claimedPoolCents;
+    ledger.claimedTotalCents =
+      ledger.claimedTipsCents + ledger.claimedSubscriptionsCents + ledger.claimedPoolCents;
     ledger.lastClaimedAt = new Date().toISOString();
     this.claimsByHandle.set(creatorKey, ledger);
-    this.persistToDisk();
+    this.persistEarningsToDisk();
 
     const usage = this.billing.creditExtraCredits(
       user.userId,

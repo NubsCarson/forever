@@ -1,13 +1,13 @@
 # Forever
 
-Forever is a mobile-first, installable Progressive Web App (PWA) and zero-dependency Node.js backend for permanent publishing, end-to-end encrypted messaging, refundable crowdfund inscription pools, and personal media archiving.
+Forever is a mobile-first, installable Progressive Web App (PWA) and zero-dependency Node.js backend for permanent publishing, creator tips and subscriptions, end-to-end encrypted messaging, and personal media archiving.
 
 ## Product Overview
 
 - **Feed & Media**: Hydrates real live on-chain media from `IQ_GATEWAY_URL` (default `https://gateway.iqlabs.dev`, with configurable `IQ_SOLTUBE_TABLE_ID` and `IQ_BLOCKCHAN_TABLE_ID`) alongside real posts published by authenticated users. Zero seeded personas, zero fake posts, zero inflated counts.
 - **Chat**: SolChat-compatible, fail-closed peer-to-peer end-to-end encrypted messaging (X25519 key agreement + AES-256-GCM on device). The server stores ciphertext envelopes only and rejects plaintext payloads.
 - **Vault**: Save personal notes, photos, and files up to 5 MB with SHA-256 content verification and strict per-owner access control.
-- **Pools**: Refundable crowdfund-to-inscribe escrow pools with an Early-Backer Patron Curve (1.50x to 1.00x) and 100% face-value withdrawal and expiry refunds.
+- **Creator Tips & Subscriptions**: Direct profile tips ($2, $5, $10, $25) and monthly creator subscriptions ($2.99, $4.99, $9.99) with server-enforced subscriber-only posts, funded strictly from prepaid Extra Credits (90% creator / 10% platform fee).
 
 ## Authentication (Privy ES256 JWKS + Local Steward Vault)
 

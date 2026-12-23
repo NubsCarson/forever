@@ -12,7 +12,6 @@ import type {
   AuthSessionView,
   BillingUsageResponse,
   CreatorEarningsResponse,
-  PoolsListResponse,
   ProfileDetailResponse,
   StripeCheckoutResponse,
 } from "../shared/types.js";
@@ -464,7 +463,7 @@ describe("Privy ES256 JWKS Auth, Fail-Closed Stripe Checkout, Solana Broadcast &
     }
   });
 
-  it("ships with ZERO seeded mock personas, posts, chats, pools, or baseline earnings cohorts", async () => {
+  it("ships with ZERO seeded mock personas, posts, chats, or baseline earnings cohorts and removes pools routes", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "forever-zero-mock-"));
     const prevGw = process.env.IQ_GATEWAY_URL;
     process.env.IQ_GATEWAY_URL = "http://127.0.0.1:1"; // unreachable to isolate local seeded state
@@ -479,10 +478,9 @@ describe("Privy ES256 JWKS Auth, Fail-Closed Stripe Checkout, Solana Broadcast &
         assert.equal(res.status, 404, `Seeded fake profile @${fakeHandle} must not exist`);
       }
 
-      // Zero seeded pools
-      const pools = (await fetch(`${base}/api/pools`).then((r) => r.json())) as PoolsListResponse;
-      assert.equal(pools.count, 0);
-      assert.deepEqual(pools.pools, []);
+      // Removed pools route returns 404
+      const removedPools = await fetch(`${base}/api/pools`);
+      assert.equal(removedPools.status, 404);
 
       // Zero seeded feed posts when offline
       const feed = (await fetch(`${base}/api/feed`).then((r) => r.json())) as {
@@ -502,6 +500,9 @@ describe("Privy ES256 JWKS Auth, Fail-Closed Stripe Checkout, Solana Broadcast &
       assert.equal(profile.profile.postsCount, 0);
       assert.equal(profile.profile.bio, "");
       assert.equal(profile.profile.profileTxSignature, "");
+      assert.equal(profile.profile.subscriptionsEnabled, false);
+      assert.equal(profile.profile.subscriptionPriceCents, 499);
+      assert.equal(profile.profile.subscribersCount, 0);
 
       const chat = (await fetch(`${base}/api/chat`, {
         headers: { Authorization: `Bearer ${user.token}` },
@@ -513,6 +514,9 @@ describe("Privy ES256 JWKS Auth, Fail-Closed Stripe Checkout, Solana Broadcast &
         headers: { Authorization: `Bearer ${user.token}` },
       }).then((r) => r.json())) as CreatorEarningsResponse;
       assert.equal(earnings.monthlyPoolTotalCents, 0);
+      assert.equal(earnings.tipsCents, 0);
+      assert.equal(earnings.subscriptionsCents, 0);
+      assert.equal(earnings.activeSubscribersCount, 0);
       assert.equal(earnings.claimableCents, 0);
       assert.equal(earnings.subscriberVerifiedLikes, 0);
     } finally {

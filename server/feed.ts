@@ -30,10 +30,12 @@ import {
  * - Aggregates real live on-chain IQ feeds from IQ_GATEWAY_URL in parallel
  *   (IQ Global Feed + all 6 BlockChan boards + SolTube/media catalog) alongside
  *   real posts published by authenticated users (zero seeded personas or fake posts).
- * - Persists user posts, comments, likes, and boosts cleanly to data/feed.json.
+ * - Persists user posts, comments, and likes cleanly to data/feed.json.
+ * - Enforces server-side redaction on subscribers-only posts for non-subscribers.
  */
 
 const VALID_TAGS: FeedTag[] = ["Community", "Music", "Video", "Photo", "Note"];
+const DEFAULT_SUBSCRIPTION_PRICE_CENTS = 499;
 const MAX_LIVE_ONCHAIN_POSTS = 120;
 const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,128}$/;
 
@@ -114,6 +116,7 @@ function inferMediaKind(post: FeedPost): FeedMediaKind {
 }
 
 function isMediaPost(post: FeedPost): boolean {
+  if (post.lockedForViewer) return false;
   const kind = inferMediaKind(post);
   return (
     kind === "video" ||
@@ -164,8 +167,6 @@ function parseGlobalFeedRow(row: Record<string, unknown>, gatewayBase: string): 
     createdAt,
     likesCount: 0,
     commentsCount: 0,
-    boostsCount: 0,
-    boostedCents: 0,
     provenance: {
       source: "live-gateway" as const,
       txSignature: txSig,
@@ -300,8 +301,6 @@ function parseBlockchanRow(
     createdAt,
     likesCount: 0,
     commentsCount: 0,
-    boostsCount: 0,
-    boostedCents: 0,
     provenance: {
       source: "live-gateway",
       txSignature: txSig,
@@ -315,11 +314,16 @@ export class FeedService {
   private readonly commentsByPostId = new Map<string, FeedComment[]>();
   private readonly likesByPostId = new Map<string, Set<string>>();
   private readonly subscriberLikesByPostId = new Map<string, Set<string>>();
-  private readonly boostsByPostId = new Map<string, { boostsCount: number; boostedCents: number }>();
   private readonly displayOverrides = new Map<
     string,
     { displayName: string; avatarHue: number; avatarUrl?: string }
   >();
+  private subscriptionAccess:
+    | ((viewerHandle: string | null, creatorHandle: string) => {
+        subscribed: boolean;
+        priceCents: number;
+      })
+    | null = null;
   private readonly watchService: WatchService;
   private readonly billing: BillingEngine;
   private readonly relayer: GaslessSponsorRelayer;
@@ -342,24 +346,36 @@ export class FeedService {
     this.loadFromDisk();
   }
 
+  public setSubscriptionAccess(
+    resolver: (viewerHandle: string | null, creatorHandle: string) => {
+      subscribed: boolean;
+      priceCents: number;
+    },
+  ): void {
+    this.subscriptionAccess = resolver;
+  }
+
   private loadFromDisk(): void {
     const parsed = readJsonFile<{
       localPosts?: FeedPost[];
       commentsByPostId?: Record<string, FeedComment[]>;
       likesByPostId?: Record<string, string[]>;
       subscriberLikesByPostId?: Record<string, string[]>;
-      boostsByPostId?: Record<string, { boostsCount: number; boostedCents: number }>;
     }>(this.dataFilePath);
     if (!parsed) return;
 
     if (Array.isArray(parsed.localPosts)) {
-      this.localPosts = parsed.localPosts.map((p) => ({
-        ...p,
-        likesCount: typeof p.likesCount === "number" ? Math.max(0, p.likesCount) : 0,
-        commentsCount: typeof p.commentsCount === "number" ? Math.max(0, p.commentsCount) : 0,
-        boostsCount: typeof p.boostsCount === "number" ? Math.max(0, p.boostsCount) : 0,
-        boostedCents: typeof p.boostedCents === "number" ? Math.max(0, p.boostedCents) : 0,
-      }));
+      this.localPosts = parsed.localPosts.map((p) => {
+        const clean = { ...p } as FeedPost & Record<string, unknown>;
+        delete clean.boostsCount;
+        delete clean.boostedCents;
+        return {
+          ...clean,
+          likesCount: typeof p.likesCount === "number" ? Math.max(0, p.likesCount) : 0,
+          commentsCount: typeof p.commentsCount === "number" ? Math.max(0, p.commentsCount) : 0,
+          ...(p.subscribersOnly ? { subscribersOnly: true } : {}),
+        };
+      });
     }
     if (parsed.commentsByPostId && typeof parsed.commentsByPostId === "object") {
       for (const [postId, list] of Object.entries(parsed.commentsByPostId)) {
@@ -383,21 +399,6 @@ export class FeedService {
         }
       }
     }
-    if (parsed.boostsByPostId && typeof parsed.boostsByPostId === "object") {
-      for (const [postId, stats] of Object.entries(parsed.boostsByPostId)) {
-        if (
-          stats &&
-          typeof stats === "object" &&
-          typeof stats.boostsCount === "number" &&
-          typeof stats.boostedCents === "number"
-        ) {
-          this.boostsByPostId.set(postId, {
-            boostsCount: Math.max(0, Math.floor(stats.boostsCount)),
-            boostedCents: Math.max(0, Math.floor(stats.boostedCents)),
-          });
-        }
-      }
-    }
   }
 
   private persistToDisk(): void {
@@ -410,7 +411,6 @@ export class FeedService {
       subscriberLikesByPostId: Object.fromEntries(
         Array.from(this.subscriberLikesByPostId.entries()).map(([k, set]) => [k, Array.from(set)]),
       ),
-      boostsByPostId: Object.fromEntries(this.boostsByPostId.entries()),
     });
   }
 
@@ -516,8 +516,6 @@ export class FeedService {
       createdAt: video.publishedAt,
       likesCount: 0,
       commentsCount: 0,
-      boostsCount: 0,
-      boostedCents: 0,
       provenance: {
         source: "live-gateway",
         txSignature: txSig,
@@ -581,31 +579,7 @@ export class FeedService {
     const combined = [...this.localPosts, ...livePosts];
     combined.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
 
-    let items = combined.map((post) => {
-      const likesSet = this.likesByPostId.get(post.id);
-      const likedByMe = viewer
-        ? Boolean(likesSet?.has(viewer.userId) || likesSet?.has(viewer.handle.toLowerCase()))
-        : false;
-      const comments = this.getCommentsForPost(post.id);
-      const ov = this.displayOverrides.get(post.authorHandle.toLowerCase());
-      const resolvedAvatarUrl = ov ? ov.avatarUrl : post.avatarUrl || undefined;
-      const boostStats = this.boostsByPostId.get(post.id);
-      return {
-        ...post,
-        mediaKind: inferMediaKind(post),
-        authorName: ov ? ov.displayName : post.authorName,
-        avatarHue: ov ? ov.avatarHue : post.avatarHue,
-        ...(resolvedAvatarUrl ? { avatarUrl: resolvedAvatarUrl } : { avatarUrl: undefined }),
-        likesCount: likesSet ? likesSet.size : 0,
-        commentsCount: comments.length,
-        boostsCount: boostStats?.boostsCount ?? 0,
-        boostedCents: boostStats?.boostedCents ?? 0,
-        likedByMe,
-        isOwnPost: Boolean(
-          viewer && post.authorHandle.toLowerCase() === viewer.handle.toLowerCase(),
-        ),
-      };
-    });
+    let items = combined.map((post) => this.projectPostForViewer(post, viewer));
 
     if (options?.filter === "media") {
       items = items.filter(isMediaPost);
@@ -632,6 +606,65 @@ export class FeedService {
     };
   }
 
+  private projectPostForViewer(post: FeedPost, viewer?: UserRecord | null): FeedPost {
+    const likesSet = this.likesByPostId.get(post.id);
+    const likedByMe = viewer
+      ? Boolean(likesSet?.has(viewer.userId) || likesSet?.has(viewer.handle.toLowerCase()))
+      : false;
+    const comments = this.getCommentsForPost(post.id);
+    const ov = this.displayOverrides.get(post.authorHandle.toLowerCase());
+    const resolvedAvatarUrl = ov ? ov.avatarUrl : post.avatarUrl || undefined;
+    const authorName = ov ? ov.displayName : post.authorName;
+    const avatarHue = ov ? ov.avatarHue : post.avatarHue;
+    const isOwnPost = Boolean(
+      viewer && post.authorHandle.toLowerCase() === viewer.handle.toLowerCase(),
+    );
+
+    if (post.subscribersOnly && !isOwnPost) {
+      const access = this.subscriptionAccess?.(viewer?.handle ?? null, post.authorHandle) ?? {
+        subscribed: false,
+        priceCents: DEFAULT_SUBSCRIPTION_PRICE_CENTS,
+      };
+      if (!access.subscribed) {
+        return {
+          id: post.id,
+          authorHandle: post.authorHandle,
+          authorName,
+          avatarHue,
+          ...(resolvedAvatarUrl ? { avatarUrl: resolvedAvatarUrl } : {}),
+          body: "",
+          tag: post.tag,
+          savedForever: true,
+          createdAt: post.createdAt,
+          likesCount: likesSet ? likesSet.size : 0,
+          commentsCount: comments.length,
+          likedByMe,
+          isOwnPost: false,
+          subscribersOnly: true,
+          lockedForViewer: true,
+          requiredSubscriptionPriceCents: access.priceCents,
+          provenance: {
+            source: post.provenance.source,
+            txSignature: post.provenance.txSignature,
+          },
+        };
+      }
+    }
+
+    return {
+      ...post,
+      mediaKind: inferMediaKind(post),
+      authorName,
+      avatarHue,
+      ...(resolvedAvatarUrl ? { avatarUrl: resolvedAvatarUrl } : { avatarUrl: undefined }),
+      likesCount: likesSet ? likesSet.size : 0,
+      commentsCount: comments.length,
+      likedByMe,
+      isOwnPost,
+      ...(post.subscribersOnly ? { subscribersOnly: true, lockedForViewer: false } : {}),
+    };
+  }
+
   public async getPostById(postId: string, viewer?: UserRecord | null): Promise<FeedPost | null> {
     const { items } = await this.getFeed(viewer);
     return items.find((p) => p.id === postId) || null;
@@ -647,6 +680,13 @@ export class FeedService {
     const post = await this.getPostById(postId, viewer);
     if (!post) {
       return { ok: false, statusCode: 404, error: "Post not found" };
+    }
+    if (post.lockedForViewer) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: `Subscribe to ${post.authorHandle} to view this subscribers-only post and its replies.`,
+      };
     }
     const comments = this.getCommentsForPost(postId);
     return { ok: true, post, comments, total: comments.length };
@@ -677,6 +717,13 @@ export class FeedService {
     const targetPost = await this.getPostById(postId, user);
     if (!targetPost) {
       return { ok: false, statusCode: 404, error: "Post not found" };
+    }
+    if (targetPost.lockedForViewer) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: `Subscribe to ${targetPost.authorHandle} to reply to this subscribers-only post.`,
+      };
     }
 
     const cleanBody = stripDashes(rawBody);
@@ -736,7 +783,7 @@ export class FeedService {
 
   public async createPost(
     user: UserRecord,
-    input: { body: string; tag?: string; mediaUrl?: string },
+    input: { body: string; tag?: string; mediaUrl?: string; subscribersOnly?: boolean },
   ): Promise<
     | { ok: true; post: FeedPost; usage: BillingUsageResponse; receipt: RelayerReceipt }
     | { ok: false; statusCode: number; error: string }
@@ -809,10 +856,9 @@ export class FeedService {
       createdAt: new Date().toISOString(),
       likesCount: 0,
       commentsCount: 0,
-      boostsCount: 0,
-      boostedCents: 0,
       likedByMe: false,
       isOwnPost: true,
+      ...(input.subscribersOnly ? { subscribersOnly: true, lockedForViewer: false } : {}),
       provenance: {
         source: sponsored.receipt.broadcasted ? "solana-mainnet" : "local-dry-run",
         txSignature: sponsored.receipt.txSignature,
@@ -874,20 +920,6 @@ export class FeedService {
     };
   }
 
-  public recordBoostOnPost(
-    postId: string,
-    amountCents: number,
-  ): { boostsCount: number; boostedCents: number } {
-    const existing = this.boostsByPostId.get(postId) || { boostsCount: 0, boostedCents: 0 };
-    const updated = {
-      boostsCount: existing.boostsCount + 1,
-      boostedCents: existing.boostedCents + Math.max(0, Math.floor(amountCents)),
-    };
-    this.boostsByPostId.set(postId, updated);
-    this.persistToDisk();
-    return { ...updated };
-  }
-
   public async getSubscriberVerifiedStats(): Promise<{
     byCreatorHandle: Map<string, { likes: number; replies: number }>;
     totalLikes: number;
@@ -940,22 +972,24 @@ export class FeedService {
     targetUserId?: string | null,
   ): Promise<{
     posts: FeedPost[];
+    exclusivePosts: FeedPost[];
     mediaPosts: FeedPost[];
     likedPosts: FeedPost[];
   }> {
     const normalized = normalizeHandle(handleRaw);
     if (!normalized) {
-      return { posts: [], mediaPosts: [], likedPosts: [] };
+      return { posts: [], exclusivePosts: [], mediaPosts: [], likedPosts: [] };
     }
     const targetLower = normalized.toLowerCase();
     const { items } = await this.getFeed(viewer);
 
     const posts = items.filter((p) => p.authorHandle.toLowerCase() === targetLower);
+    const exclusivePosts = posts.filter((p) => Boolean(p.subscribersOnly));
     const mediaPosts = posts.filter(isMediaPost);
 
     const isOwner = Boolean(viewer && viewer.handle.toLowerCase() === targetLower);
     if (!isOwner) {
-      return { posts, mediaPosts, likedPosts: [] };
+      return { posts, exclusivePosts, mediaPosts, likedPosts: [] };
     }
 
     const likedPosts = items.filter((p) => {
@@ -963,7 +997,7 @@ export class FeedService {
       return Boolean(set && (set.has(targetLower) || (targetUserId && set.has(targetUserId))));
     });
 
-    return { posts, mediaPosts, likedPosts };
+    return { posts, exclusivePosts, mediaPosts, likedPosts };
   }
 
   public syncUserDisplay(

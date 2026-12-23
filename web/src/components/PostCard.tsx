@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Film, Heart, MessageCircle, Play, Share, Zap } from 'lucide-react'
+import { Film, Heart, Lock, MessageCircle, Play, Share } from 'lucide-react'
 import { resolveApiUrl, vaultRawHref } from '@/lib/api'
-import type { BoostAmountCents, FeedPostView } from '@/lib/types'
+import type { FeedPostView } from '@/lib/types'
 import { UserAvatar } from './UserAvatar'
 
 export function formatRelativeTime(iso: string): string {
@@ -34,6 +34,9 @@ export function getPostMediaSources(post: FeedPostView): {
   photoSrc?: string
   isVideo: boolean
 } {
+  if (post.lockedForViewer) {
+    return { isVideo: false }
+  }
   const isVaultVideo =
     Boolean(post.mediaUrl) &&
     (post.mediaKind === 'video' || Boolean(post.mediaMime?.startsWith('video/')))
@@ -58,11 +61,47 @@ export function getPostMediaSources(post: FeedPostView): {
   }
 }
 
-export const BOOST_OPTIONS: readonly { label: string; cents: BoostAmountCents }[] = [
-  { label: '$0.25', cents: 25 },
-  { label: '$1', cents: 100 },
-  { label: '$5', cents: 500 },
-]
+export function LockedSubscriberCard({
+  authorHandle,
+  priceCents,
+  subscribing,
+  onSubscribe,
+}: {
+  authorHandle: string
+  priceCents: number
+  subscribing: boolean
+  onSubscribe: () => void
+}) {
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className="mt-2 rounded-2xl border border-[#2f3336] bg-[#16181c] p-4"
+    >
+      <div className="flex items-start gap-3">
+        <span
+          aria-hidden="true"
+          className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[#1d9bf0]/15 text-[#1d9bf0]"
+        >
+          <Lock className="size-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-[14.5px] font-bold text-[#e7e9ea]">Subscribers-only post</p>
+          <p className="mt-0.5 text-[13.5px] leading-snug text-[#71767b]">
+            Subscribe to {authorHandle} to unlock their exclusive posts.
+          </p>
+          <button
+            type="button"
+            disabled={subscribing}
+            onClick={onSubscribe}
+            className="mt-3 inline-flex min-h-[34px] items-center justify-center rounded-full bg-[#eff3f4] px-4 text-[13px] font-bold text-black tabular-nums transition-opacity hover:bg-white disabled:opacity-45"
+          >
+            {subscribing ? 'Subscribing...' : `Subscribe · ${formatCentsUsd(priceCents)}/mo`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
 
 interface PostCardProps {
   post: FeedPostView
@@ -71,8 +110,8 @@ interface PostCardProps {
   onOpenPost: (postId: string) => void
   onOpenProfile: (handle: string) => void
   onLike: (postId: string) => Promise<void>
-  onBoost?: (postId: string, amountCents: BoostAmountCents) => Promise<void>
   onShare: (post: FeedPostView) => void
+  onSubscribeCreator?: (handle: string) => Promise<void>
 }
 
 export function PostCard({
@@ -82,28 +121,31 @@ export function PostCard({
   onOpenPost,
   onOpenProfile,
   onLike,
-  onBoost,
   onShare,
+  onSubscribeCreator,
 }: PostCardProps) {
-  const [boostMenuOpen, setBoostMenuOpen] = useState(false)
-  const [boosting, setBoosting] = useState(false)
+  const [subscribing, setSubscribing] = useState(false)
   const [failedPhotoSrc, setFailedPhotoSrc] = useState<string | null>(null)
   const [failedPosterSrc, setFailedPosterSrc] = useState<string | null>(null)
 
+  const isLocked = Boolean(post.lockedForViewer)
   const { videoSrc, posterSrc, photoSrc } = getPostMediaSources(post)
-  const showPhoto = Boolean(photoSrc && failedPhotoSrc !== photoSrc)
-  const showPoster = Boolean(posterSrc && failedPosterSrc !== posterSrc)
+  const showPhoto = Boolean(!isLocked && photoSrc && failedPhotoSrc !== photoSrc)
+  const showPoster = Boolean(!isLocked && posterSrc && failedPosterSrc !== posterSrc)
 
-  const handleSelectBoost = async (amountCents: BoostAmountCents) => {
-    if (!onBoost || boosting) return
-    setBoosting(true)
+  const handleSubscribeClick = async () => {
+    if (subscribing) return
+    if (!onSubscribeCreator) {
+      onOpenProfile(post.authorHandle)
+      return
+    }
+    setSubscribing(true)
     try {
-      await onBoost(post.id, amountCents)
-      setBoostMenuOpen(false)
+      await onSubscribeCreator(post.authorHandle)
     } catch {
-      setBoostMenuOpen(false)
+      // handled upstream with toast or BillingSheet
     } finally {
-      setBoosting(false)
+      setSubscribing(false)
     }
   }
 
@@ -147,6 +189,12 @@ export function PostCard({
           <span className="shrink-0 text-[14px] text-[#71767b]">
             · {formatRelativeTime(post.createdAt)}
           </span>
+          {post.subscribersOnly && !isLocked && (
+            <span className="ml-0.5 inline-flex shrink-0 items-center gap-1 rounded-full bg-[#1d9bf0]/15 px-1.5 py-0.5 text-[10.5px] leading-none font-semibold text-[#1d9bf0]">
+              <Lock className="size-2.5" aria-hidden="true" />
+              <span>Subscribers</span>
+            </span>
+          )}
           {post.sourceLabel && (
             <span className="ml-0.5 shrink-0 rounded-md border border-[#2f3336] bg-[#16181c] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[#71767b]">
               {post.sourceLabel}
@@ -154,123 +202,138 @@ export function PostCard({
           )}
         </div>
 
-        {/* Clickable subject + body */}
-        <button
-          type="button"
-          onClick={() => onOpenPost(post.id)}
-          className="mt-1 block w-full text-left focus-visible:rounded-md"
-        >
-          {post.subject && (
-            <p className="mb-1 break-words text-[15px] leading-snug font-bold text-[#e7e9ea]">
-              {post.subject}
-            </p>
-          )}
-          {post.body && (
-            <p className="whitespace-pre-line break-words text-[15px] leading-[1.42] text-[#e7e9ea]">
-              {post.body}
-            </p>
-          )}
-        </button>
+        {isLocked ? (
+          <LockedSubscriberCard
+            authorHandle={post.authorHandle}
+            priceCents={post.requiredSubscriptionPriceCents ?? 499}
+            subscribing={subscribing}
+            onSubscribe={() => void handleSubscribeClick()}
+          />
+        ) : (
+          <>
+            {/* Clickable subject + body */}
+            <button
+              type="button"
+              onClick={() => onOpenPost(post.id)}
+              className="mt-1 block w-full text-left focus-visible:rounded-md"
+            >
+              {post.subject && (
+                <p className="mb-1 break-words text-[15px] leading-snug font-bold text-[#e7e9ea]">
+                  {post.subject}
+                </p>
+              )}
+              {post.body && (
+                <p className="whitespace-pre-line break-words text-[15px] leading-[1.42] text-[#e7e9ea]">
+                  {post.body}
+                </p>
+              )}
+            </button>
 
-        {/* Inline playable video OR photo attachment */}
-        {videoSrc ? (
-          <div className="mt-2.5 overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c]">
-            {isPlayingVideo ? (
-              <div className="relative aspect-video w-full bg-black">
-                <video
-                  key={post.id}
-                  controls
-                  autoPlay
-                  playsInline
-                  preload="metadata"
-                  poster={showPoster ? posterSrc : undefined}
-                  src={videoSrc}
-                  className="h-full w-full object-contain"
-                >
-                  <track kind="captions" label="English" />
-                </video>
+            {/* Inline playable video OR photo attachment */}
+            {videoSrc ? (
+              <div className="mt-2.5 overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c]">
+                {isPlayingVideo ? (
+                  <div className="relative aspect-video w-full bg-black">
+                    <video
+                      key={post.id}
+                      controls
+                      autoPlay
+                      playsInline
+                      preload="metadata"
+                      poster={showPoster ? posterSrc : undefined}
+                      src={videoSrc}
+                      className="h-full w-full object-contain"
+                    >
+                      <track kind="captions" label="English" />
+                    </video>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onPlayVideo?.(post.id)
+                    }}
+                    aria-label={`Play ${post.videoTitle || 'video'}`}
+                    className="group relative block aspect-video w-full overflow-hidden bg-[#16181c] text-left"
+                  >
+                    {showPoster ? (
+                      <img
+                        src={posterSrc}
+                        alt={post.videoTitle || `Video by ${post.authorName}`}
+                        loading="lazy"
+                        onError={() => setFailedPosterSrc(posterSrc ?? null)}
+                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center bg-[#16181c]">
+                        <Film className="size-8 text-[#71767b]" aria-hidden="true" />
+                      </div>
+                    )}
+
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/85 via-black/35 to-transparent"
+                    />
+
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-0 m-auto flex size-12 items-center justify-center rounded-full bg-black/75 text-white ring-1 ring-white/25 transition-transform group-hover:scale-105"
+                    >
+                      <Play className="ml-0.5 size-5 fill-current" />
+                    </span>
+
+                    {(post.videoTitle || post.videoArtist) && (
+                      <div className="pointer-events-none absolute right-14 bottom-2.5 left-3 min-w-0">
+                        <p className="truncate text-[12.5px] font-semibold text-white">
+                          {post.videoTitle || post.videoArtist}
+                        </p>
+                        {post.videoArtist && post.videoTitle && (
+                          <p className="truncate text-[11.5px] text-white/75">
+                            {post.videoArtist}
+                            {post.videoResolution ? ` · ${post.videoResolution}` : ''}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {post.videoDuration && (
+                      <span className="absolute right-2.5 bottom-2.5 rounded-md bg-black/85 px-1.5 py-0.5 text-[11px] font-semibold text-white tabular-nums">
+                        {post.videoDuration}
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
-            ) : (
+            ) : showPhoto && photoSrc ? (
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onPlayVideo?.(post.id)
-                }}
-                aria-label={`Play ${post.videoTitle || 'video'}`}
-                className="group relative block aspect-video w-full overflow-hidden bg-[#16181c] text-left"
+                onClick={() => onOpenPost(post.id)}
+                className="mt-2.5 block w-full overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c]"
               >
-                {showPoster ? (
-                  <img
-                    src={posterSrc}
-                    alt={post.videoTitle || `Video by ${post.authorName}`}
-                    loading="lazy"
-                    onError={() => setFailedPosterSrc(posterSrc ?? null)}
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-[#16181c]">
-                    <Film className="size-8 text-[#71767b]" aria-hidden="true" />
-                  </div>
-                )}
-
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/85 via-black/35 to-transparent"
+                <img
+                  src={photoSrc}
+                  alt={post.subject || `Photo by ${post.authorName}`}
+                  loading="lazy"
+                  onError={() => setFailedPhotoSrc(photoSrc)}
+                  className="max-h-[420px] w-full object-cover"
                 />
-
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-0 m-auto flex size-12 items-center justify-center rounded-full bg-black/75 text-white ring-1 ring-white/25 transition-transform group-hover:scale-105"
-                >
-                  <Play className="ml-0.5 size-5 fill-current" />
-                </span>
-
-                {(post.videoTitle || post.videoArtist) && (
-                  <div className="pointer-events-none absolute right-14 bottom-2.5 left-3 min-w-0">
-                    <p className="truncate text-[12.5px] font-semibold text-white">
-                      {post.videoTitle || post.videoArtist}
-                    </p>
-                    {post.videoArtist && post.videoTitle && (
-                      <p className="truncate text-[11.5px] text-white/75">
-                        {post.videoArtist}
-                        {post.videoResolution ? ` · ${post.videoResolution}` : ''}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {post.videoDuration && (
-                  <span className="absolute right-2.5 bottom-2.5 rounded-md bg-black/85 px-1.5 py-0.5 text-[11px] font-semibold text-white tabular-nums">
-                    {post.videoDuration}
-                  </span>
-                )}
               </button>
-            )}
-          </div>
-        ) : showPhoto && photoSrc ? (
-          <button
-            type="button"
-            onClick={() => onOpenPost(post.id)}
-            className="mt-2.5 block w-full overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c]"
-          >
-            <img
-              src={photoSrc}
-              alt={post.subject || `Photo by ${post.authorName}`}
-              loading="lazy"
-              onError={() => setFailedPhotoSrc(photoSrc)}
-              className="max-h-[420px] w-full object-cover"
-            />
-          </button>
-        ) : null}
+            ) : null}
+          </>
+        )}
 
-        {/* Evenly spaced X-style bottom action row */}
-        <div className="mt-2 flex max-w-[380px] items-center justify-between pr-2">
+        {/* Clean X-native bottom action row: Reply | Like | Share */}
+        <div className="mt-2 flex max-w-[300px] items-center justify-between pr-2">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation()
-              onOpenPost(post.id)
+              if (isLocked) {
+                onOpenProfile(post.authorHandle)
+              } else {
+                onOpenPost(post.id)
+              }
             }}
             aria-label={`Reply to ${post.authorName}, ${post.commentsCount} replies`}
             className="-ml-2 inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-2 text-[13px] text-[#71767b] tabular-nums transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
@@ -303,64 +366,6 @@ export function PostCard({
             />
             <span>{post.likesCount}</span>
           </button>
-
-          {!post.isOwnPost && onBoost ? (
-            <div className="relative inline-flex items-center">
-              <button
-                type="button"
-                aria-expanded={boostMenuOpen}
-                aria-label={`Boost post by ${post.authorName}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setBoostMenuOpen((prev) => !prev)
-                }}
-                className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-2 text-[13px] tabular-nums transition-colors ${
-                  post.boostedCents > 0 || boostMenuOpen
-                    ? 'text-amber-400 hover:bg-amber-400/10'
-                    : 'text-[#71767b] hover:bg-amber-400/10 hover:text-amber-400'
-                }`}
-              >
-                <Zap
-                  className={`size-[17px] ${post.boostedCents > 0 ? 'fill-current' : ''}`}
-                  aria-hidden="true"
-                />
-                {post.boostedCents > 0 && <span>{formatCentsUsd(post.boostedCents)}</span>}
-              </button>
-
-              {boostMenuOpen && (
-                <div
-                  role="group"
-                  aria-label="Boost amount"
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute right-0 bottom-full z-20 mb-1.5 inline-flex items-center gap-1 rounded-full border border-[#2f3336] bg-[#16181c] p-1 shadow-xl"
-                >
-                  {BOOST_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.cents}
-                      type="button"
-                      disabled={boosting}
-                      onClick={() => void handleSelectBoost(opt.cents)}
-                      className="rounded-full px-2.5 py-1 text-[12px] font-bold text-[#e7e9ea] tabular-nums transition-colors hover:bg-[#eff3f4] hover:text-black disabled:opacity-45"
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : (
-            <span
-              className={`inline-flex min-h-[34px] items-center gap-1 px-2 text-[13px] tabular-nums ${
-                post.boostedCents > 0 ? 'text-amber-400' : 'text-[#71767b]/40'
-              }`}
-            >
-              <Zap
-                className={`size-[17px] ${post.boostedCents > 0 ? 'fill-current' : ''}`}
-                aria-hidden="true"
-              />
-              {post.boostedCents > 0 && <span>{formatCentsUsd(post.boostedCents)}</span>}
-            </span>
-          )}
 
           <button
             type="button"

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   ArrowLeft,
   Calendar,
+  DollarSign,
   Link2,
   Lock,
   MapPin,
@@ -17,7 +18,6 @@ import {
 import type {
   AuthSessionView,
   BillingUsageResponse,
-  BoostAmountCents,
   CreatorEarningsResponse,
   FeedPostView,
   ProfileDetailResponse,
@@ -26,7 +26,7 @@ import type {
 import { formatCentsUsd, getPostMediaSources, PostCard } from './PostCard'
 import { UserAvatar } from './UserAvatar'
 
-type ProfileTab = 'posts' | 'media' | 'likes'
+type ProfileTab = 'posts' | 'exclusive' | 'media' | 'likes'
 
 interface ProfileViewProps {
   handle: string
@@ -39,12 +39,15 @@ interface ProfileViewProps {
   onOpenProfile: (handle: string) => void
   onMessageUser: (handle: string) => void
   onOpenEditProfile: (profile: UserProfile) => void
+  onOpenTip?: (profile: UserProfile) => void
+  onSubscribeCreator?: (handle: string) => Promise<void>
+  onCancelCreatorSubscription?: (handle: string) => Promise<void>
+  onToggleMySubscriptions?: (enabled: boolean) => Promise<void>
   onOpenSettings: () => void
   onOpenBilling?: (tab?: 'plans' | 'credits') => void
   onUsageUpdated?: (usage: BillingUsageResponse) => void
   onShowToast?: (message: string) => void
   onLike: (postId: string) => Promise<void>
-  onBoost?: (postId: string, amountCents: BoostAmountCents) => Promise<void>
   onShare: (post: FeedPostView) => void
 }
 
@@ -68,12 +71,15 @@ export function ProfileView({
   onOpenProfile,
   onMessageUser,
   onOpenEditProfile,
+  onOpenTip,
+  onSubscribeCreator,
+  onCancelCreatorSubscription,
+  onToggleMySubscriptions,
   onOpenSettings,
   onOpenBilling,
   onUsageUpdated,
   onShowToast,
   onLike,
-  onBoost,
   onShare,
 }: ProfileViewProps) {
   const [detail, setDetail] = useState<ProfileDetailResponse | null>(null)
@@ -81,6 +87,8 @@ export function ProfileView({
   const [error, setError] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<ProfileTab>('posts')
   const [followBusy, setFollowBusy] = useState(false)
+  const [subBusy, setSubBusy] = useState(false)
+  const [toggleCreatorSubBusy, setToggleCreatorSubBusy] = useState(false)
   const [playingPostId, setPlayingPostId] = useState<string | null>(null)
   const [earnings, setEarnings] = useState<CreatorEarningsResponse | null>(null)
   const [claimingEarnings, setClaimingEarnings] = useState(false)
@@ -172,6 +180,43 @@ export function ProfileView({
     }
   }
 
+  const handleSubscriptionAction = async () => {
+    if (!detail || !session || subBusy) return
+    setSubBusy(true)
+    try {
+      if (detail.profile.isSubscribedToCreator) {
+        await onCancelCreatorSubscription?.(detail.profile.handle)
+      } else {
+        await onSubscribeCreator?.(detail.profile.handle)
+      }
+      const refreshed = await fetchProfile(detail.profile.handle)
+      setDetail(refreshed)
+    } catch {
+      // handled upstream with toast or BillingSheet
+    } finally {
+      setSubBusy(false)
+    }
+  }
+
+  const handleToggleCreatorSubscriptions = async () => {
+    if (!detail || !onToggleMySubscriptions || toggleCreatorSubBusy) return
+    setToggleCreatorSubBusy(true)
+    try {
+      const nextEnabled = !detail.profile.subscriptionsEnabled
+      await onToggleMySubscriptions(nextEnabled)
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              profile: { ...prev.profile, subscriptionsEnabled: nextEnabled },
+            }
+          : prev,
+      )
+    } finally {
+      setToggleCreatorSubBusy(false)
+    }
+  }
+
   const handleLikeInProfile = async (postId: string) => {
     await onLike(postId)
     setDetail((prev) => {
@@ -189,34 +234,18 @@ export function ProfileView({
       return {
         ...prev,
         posts: patchList(prev.posts),
+        exclusivePosts: patchList(prev.exclusivePosts),
         mediaPosts: patchList(prev.mediaPosts),
         likedPosts: patchList(prev.likedPosts),
       }
     })
   }
 
-  const handleBoostInProfile = async (postId: string, amountCents: BoostAmountCents) => {
-    if (!onBoost) return
-    await onBoost(postId, amountCents)
-    setDetail((prev) => {
-      if (!prev) return prev
-      const patchList = (list: FeedPostView[]) =>
-        list.map((p) =>
-          p.id === postId
-            ? {
-                ...p,
-                boostsCount: p.boostsCount + 1,
-                boostedCents: p.boostedCents + amountCents,
-              }
-            : p,
-        )
-      return {
-        ...prev,
-        posts: patchList(prev.posts),
-        mediaPosts: patchList(prev.mediaPosts),
-        likedPosts: patchList(prev.likedPosts),
-      }
-    })
+  const handleSubscribeFromPostCard = async (creatorHandle: string) => {
+    if (!onSubscribeCreator) return
+    await onSubscribeCreator(creatorHandle)
+    const refreshed = await fetchProfile(handle)
+    setDetail(refreshed)
   }
 
   const profile = detail?.profile ?? null
@@ -227,6 +256,7 @@ export function ProfileView({
     if (!detail) return []
     if (detail.mediaPosts.length > 0) return detail.mediaPosts
     return detail.posts.filter((p) => {
+      if (p.lockedForViewer) return false
       const { videoSrc, photoSrc } = getPostMediaSources(p)
       return Boolean(videoSrc || photoSrc)
     })
@@ -235,21 +265,28 @@ export function ProfileView({
   const activePosts =
     effectiveTab === 'posts'
       ? detail?.posts ?? []
-      : effectiveTab === 'media'
-        ? combinedMediaPosts
-        : detail?.likedPosts ?? []
+      : effectiveTab === 'exclusive'
+        ? detail?.exclusivePosts ?? []
+        : effectiveTab === 'media'
+          ? combinedMediaPosts
+          : detail?.likedPosts ?? []
 
-  const profileTabs: readonly { id: ProfileTab; label: string; isPrivate?: boolean }[] =
-    profile?.isOwnProfile
-      ? [
-          { id: 'posts', label: 'Posts' },
-          { id: 'media', label: 'Media' },
-          { id: 'likes', label: 'Likes', isPrivate: true },
-        ]
-      : [
-          { id: 'posts', label: 'Posts' },
-          { id: 'media', label: 'Media' },
-        ]
+  const profileTabs: readonly {
+    id: ProfileTab
+    label: string
+    showLock?: boolean
+  }[] = profile?.isOwnProfile
+    ? [
+        { id: 'posts', label: 'Posts' },
+        { id: 'exclusive', label: 'Exclusive', showLock: true },
+        { id: 'media', label: 'Media' },
+        { id: 'likes', label: 'Likes', showLock: true },
+      ]
+    : [
+        { id: 'posts', label: 'Posts' },
+        { id: 'exclusive', label: 'Exclusive', showLock: true },
+        { id: 'media', label: 'Media' },
+      ]
 
   return (
     <section
@@ -344,7 +381,7 @@ export function ProfileView({
               </div>
 
               <div className="px-4 pb-3.5">
-                {/* Overlapping avatar + right-aligned actions (zero clipping at 360px) */}
+                {/* Overlapping avatar + right-aligned actions */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="relative z-10 -mt-8 size-16 shrink-0 rounded-full border-[3px] border-black bg-black">
                     <UserAvatar
@@ -381,11 +418,40 @@ export function ProfileView({
                           type="button"
                           onClick={() => onMessageUser(profile.handle)}
                           aria-label={`Message ${profile.displayName}`}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-[#2f3336] bg-black px-3.5 text-[13px] font-bold text-[#e7e9ea] transition-colors hover:bg-[#16181c]"
+                          className="inline-flex size-[34px] shrink-0 items-center justify-center rounded-full border border-[#2f3336] bg-black text-[#e7e9ea] transition-colors hover:bg-[#16181c]"
                         >
-                          <MessageCircle className="size-3.5" aria-hidden="true" />
-                          <span>Message</span>
+                          <MessageCircle className="size-4" aria-hidden="true" />
                         </button>
+                        {onOpenTip && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTip(profile)}
+                            aria-label={`Tip ${profile.displayName}`}
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-[#2f3336] bg-black px-3 text-[13px] font-bold text-[#e7e9ea] transition-colors hover:bg-[#16181c]"
+                          >
+                            <DollarSign className="size-3.5" aria-hidden="true" />
+                            <span>Tip</span>
+                          </button>
+                        )}
+                        {(profile.subscriptionsEnabled || profile.isSubscribedToCreator) &&
+                          onSubscribeCreator && (
+                            <button
+                              type="button"
+                              disabled={subBusy}
+                              onClick={() => void handleSubscriptionAction()}
+                              className={`inline-flex min-h-[34px] items-center rounded-full px-3.5 text-[13px] font-bold tabular-nums transition-colors disabled:opacity-50 ${
+                                profile.isSubscribedToCreator
+                                  ? 'border border-[#1d9bf0]/50 bg-[#1d9bf0]/15 text-[#1d9bf0] hover:bg-[#1d9bf0]/25'
+                                  : 'bg-[#1d9bf0] text-white hover:opacity-90'
+                              }`}
+                            >
+                              {subBusy
+                                ? '...'
+                                : profile.isSubscribedToCreator
+                                  ? 'Subscribed'
+                                  : `Subscribe · ${formatCentsUsd(profile.subscriptionPriceCents)}/mo`}
+                            </button>
+                          )}
                         <button
                           type="button"
                           disabled={followBusy}
@@ -459,6 +525,14 @@ export function ProfileView({
                     </strong>{' '}
                     <span className="text-[#71767b]">Following</span>
                   </span>
+                  {profile.subscribersCount > 0 && (
+                    <span>
+                      <strong className="font-bold text-[#e7e9ea]">
+                        {profile.subscribersCount.toLocaleString()}
+                      </strong>{' '}
+                      <span className="text-[#71767b]">Subscribers</span>
+                    </span>
+                  )}
                 </div>
 
                 {/* Creator Earnings Card */}
@@ -487,20 +561,59 @@ export function ProfileView({
                       </button>
                     </div>
 
-                    <div className="mt-2.5 flex items-center justify-between gap-3 border-t border-[#2f3336] pt-2 text-[12px] text-[#71767b]">
-                      <span className="truncate">
-                        Monthly pool est.{' '}
-                        <strong className="font-semibold text-[#e7e9ea] tabular-nums">
+                    <div className="mt-2.5 grid grid-cols-3 gap-2 border-t border-[#2f3336] pt-2.5 text-[12px] text-[#71767b]">
+                      <div>
+                        <p>Tips</p>
+                        <p className="mt-0.5 font-semibold text-[#e7e9ea] tabular-nums">
+                          {formatCentsUsd(earnings?.tipsCents ?? 0)}
+                        </p>
+                      </div>
+                      <div>
+                        <p>Subscriptions</p>
+                        <p className="mt-0.5 font-semibold text-[#e7e9ea] tabular-nums">
+                          {formatCentsUsd(earnings?.subscriptionsCents ?? 0)}
+                        </p>
+                      </div>
+                      <div>
+                        <p>Monthly Pool</p>
+                        <p className="mt-0.5 font-semibold text-[#e7e9ea] tabular-nums">
                           {formatCentsUsd(earnings?.estimatedMonthlyPoolShareCents ?? 0)}
-                        </strong>
-                      </span>
-                      <span className="shrink-0">
-                        Boosts{' '}
-                        <strong className="font-semibold text-[#e7e9ea] tabular-nums">
-                          {formatCentsUsd(earnings?.directBoostsCents ?? 0)}
-                        </strong>
-                      </span>
+                        </p>
+                      </div>
                     </div>
+
+                    {onToggleMySubscriptions && (
+                      <div className="mt-2.5 flex items-center justify-between gap-3 border-t border-[#2f3336] pt-2.5">
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold text-[#e7e9ea]">
+                            Creator Subscriptions
+                          </p>
+                          <p className="text-[12px] text-[#71767b] tabular-nums">
+                            {profile.subscriptionsEnabled
+                              ? `${formatCentsUsd(profile.subscriptionPriceCents)}/mo · ${profile.subscribersCount} active`
+                              : `Off · ${formatCentsUsd(profile.subscriptionPriceCents)}/mo`}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={profile.subscriptionsEnabled}
+                          aria-label="Toggle Creator Subscriptions"
+                          disabled={toggleCreatorSubBusy}
+                          onClick={() => void handleToggleCreatorSubscriptions()}
+                          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                            profile.subscriptionsEnabled ? 'bg-[#1d9bf0]' : 'bg-[#2f3336]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block size-4 rounded-full bg-white transition-transform ${
+                              profile.subscriptionsEnabled ? 'translate-x-6' : 'translate-x-1'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    )}
                   </section>
                 )}
               </div>
@@ -510,7 +623,7 @@ export function ProfileView({
                 role="tablist"
                 aria-label="Profile sections"
                 className={`sticky top-0 z-10 grid w-full border-y border-[#2f3336] bg-black/95 backdrop-blur-md ${
-                  profile.isOwnProfile ? 'grid-cols-3' : 'grid-cols-2'
+                  profile.isOwnProfile ? 'grid-cols-4' : 'grid-cols-3'
                 }`}
               >
                 {profileTabs.map((tab) => {
@@ -525,16 +638,16 @@ export function ProfileView({
                         setActiveTab(tab.id)
                         setPlayingPostId(null)
                       }}
-                      className={`relative flex h-12 items-center justify-center gap-1.5 text-[14.5px] font-bold transition-colors ${
+                      className={`relative flex h-12 items-center justify-center gap-1 text-[14px] font-bold transition-colors ${
                         active ? 'text-[#e7e9ea]' : 'text-[#71767b] hover:text-[#e7e9ea]'
                       }`}
                     >
                       <span>{tab.label}</span>
-                      {tab.isPrivate && <Lock className="size-3 opacity-75" aria-hidden="true" />}
+                      {tab.showLock && <Lock className="size-3 opacity-75" aria-hidden="true" />}
                       {active && (
                         <span
                           aria-hidden="true"
-                          className="absolute bottom-0 h-[3px] w-14 rounded-full bg-[#1d9bf0]"
+                          className="absolute bottom-0 h-[3px] w-12 rounded-full bg-[#1d9bf0]"
                         />
                       )}
                     </button>
@@ -548,9 +661,11 @@ export function ProfileView({
                   <p className="text-[15px] font-bold text-[#e7e9ea]">
                     {effectiveTab === 'posts'
                       ? 'No posts yet'
-                      : effectiveTab === 'media'
-                        ? 'No media posts yet'
-                        : 'No liked posts yet'}
+                      : effectiveTab === 'exclusive'
+                        ? 'No subscriber-only posts yet'
+                        : effectiveTab === 'media'
+                          ? 'No media posts yet'
+                          : 'No liked posts yet'}
                   </p>
                   {effectiveTab === 'likes' && (
                     <p className="mt-1 text-[13px] text-[#71767b]">
@@ -569,8 +684,10 @@ export function ProfileView({
                         onOpenPost={onOpenPost}
                         onOpenProfile={onOpenProfile}
                         onLike={handleLikeInProfile}
-                        onBoost={onBoost ? handleBoostInProfile : undefined}
                         onShare={onShare}
+                        onSubscribeCreator={
+                          onSubscribeCreator ? handleSubscribeFromPostCard : undefined
+                        }
                       />
                     </li>
                   ))}

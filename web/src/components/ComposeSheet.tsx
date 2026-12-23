@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { Image as ImageIcon, X } from 'lucide-react'
-import type { AuthSessionView } from '@/lib/types'
+import { Check, ChevronDown, Globe, Image as ImageIcon, Lock, X } from 'lucide-react'
+import type { AuthSessionView, CreatorSubscriptionPriceCents } from '@/lib/types'
+import { CREATOR_SUBSCRIPTION_TIERS } from './EditProfileSheet'
 import { OledSheet } from './OledSheet'
+import { formatCentsUsd } from './PostCard'
 import { UserAvatar } from './UserAvatar'
 
 const MAX_MEDIA_BYTES = 5 * 1024 * 1024
@@ -10,15 +12,24 @@ interface ComposeSheetProps {
   open: boolean
   session: AuthSessionView | null
   isSubscribed: boolean
+  creatorSubscriptionsEnabled?: boolean
+  creatorSubscriptionPriceCents?: CreatorSubscriptionPriceCents
   onOpenChange: (open: boolean) => void
   onNeedSubscribe: () => void
-  onPublish: (params: { body: string; mediaFile?: File | null }) => Promise<void>
+  onPublish: (params: {
+    body: string
+    mediaFile?: File | null
+    subscribersOnly?: boolean
+    subscriptionPriceCents?: CreatorSubscriptionPriceCents
+  }) => Promise<void>
 }
 
 export function ComposeSheet({
   open,
   session,
   isSubscribed,
+  creatorSubscriptionsEnabled = false,
+  creatorSubscriptionPriceCents = 499,
   onOpenChange,
   onNeedSubscribe,
   onPublish,
@@ -29,6 +40,11 @@ export function ComposeSheet({
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [draft, setDraft] = useState('')
+  const [subscribersOnly, setSubscribersOnly] = useState(false)
+  const [audienceMenuOpen, setAudienceMenuOpen] = useState(false)
+  const [selectedTierCents, setSelectedTierCents] = useState<CreatorSubscriptionPriceCents>(
+    creatorSubscriptionPriceCents,
+  )
   const [attachedFile, setAttachedFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -37,11 +53,14 @@ export function ComposeSheet({
   useEffect(() => {
     if (!open) return
     setError(null)
+    setSubscribersOnly(false)
+    setAudienceMenuOpen(false)
+    setSelectedTierCents(creatorSubscriptionPriceCents)
     const raf = window.requestAnimationFrame(() => {
       textareaRef.current?.focus()
     })
     return () => window.cancelAnimationFrame(raf)
-  }, [open])
+  }, [open, creatorSubscriptionPriceCents])
 
   useEffect(() => {
     if (!attachedFile) {
@@ -93,8 +112,15 @@ export function ComposeSheet({
     setError(null)
     setSaving(true)
     try {
-      await onPublish({ body: trimmed, mediaFile: attachedFile })
+      await onPublish({
+        body: trimmed,
+        mediaFile: attachedFile,
+        subscribersOnly,
+        ...(subscribersOnly ? { subscriptionPriceCents: selectedTierCents } : {}),
+      })
       setDraft('')
+      setSubscribersOnly(false)
+      setAudienceMenuOpen(false)
       clearAttachment()
       onOpenChange(false)
     } catch (err) {
@@ -165,6 +191,114 @@ export function ComposeSheet({
             />
 
             <div className="min-w-0 flex-1">
+              {/* X-native audience selector pill */}
+              <div className="relative mb-2.5">
+                <button
+                  type="button"
+                  aria-expanded={audienceMenuOpen}
+                  aria-label="Choose post audience"
+                  onClick={() => setAudienceMenuOpen((prev) => !prev)}
+                  className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-full border px-3 text-[13px] font-bold transition-colors ${
+                    subscribersOnly
+                      ? 'border-[#1d9bf0]/50 bg-[#1d9bf0]/15 text-[#1d9bf0]'
+                      : 'border-[#2f3336] bg-black text-[#1d9bf0] hover:bg-[#1d9bf0]/10'
+                  }`}
+                >
+                  {subscribersOnly ? (
+                    <Lock className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <Globe className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>{subscribersOnly ? 'Subscribers only' : 'Everyone'}</span>
+                  <ChevronDown className="size-3.5" aria-hidden="true" />
+                </button>
+
+                {audienceMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Audience options"
+                    className="mt-2 w-full max-w-[280px] overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c] shadow-2xl"
+                  >
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={!subscribersOnly}
+                      onClick={() => {
+                        setSubscribersOnly(false)
+                        setAudienceMenuOpen(false)
+                      }}
+                      className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-white/[0.04]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[#1d9bf0]/15 text-[#1d9bf0]">
+                          <Globe className="size-4" aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[14px] font-bold text-[#e7e9ea]">Everyone</p>
+                          <p className="text-[12px] text-[#71767b]">Visible to all readers</p>
+                        </div>
+                      </div>
+                      {!subscribersOnly && (
+                        <Check className="size-4 shrink-0 text-[#1d9bf0]" aria-hidden="true" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={subscribersOnly}
+                      onClick={() => {
+                        setSubscribersOnly(true)
+                        setAudienceMenuOpen(false)
+                      }}
+                      className="flex w-full items-center justify-between gap-2.5 border-t border-[#2f3336] px-3.5 py-2.5 text-left transition-colors hover:bg-white/[0.04]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[#1d9bf0]/15 text-[#1d9bf0]">
+                          <Lock className="size-4" aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[14px] font-bold text-[#e7e9ea]">Subscribers only</p>
+                          <p className="text-[12px] text-[#71767b]">
+                            Locked to {formatCentsUsd(selectedTierCents)}/mo subscribers
+                          </p>
+                        </div>
+                      </div>
+                      {subscribersOnly && (
+                        <Check className="size-4 shrink-0 text-[#1d9bf0]" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {subscribersOnly && !creatorSubscriptionsEnabled && (
+                  <div className="mt-2.5 rounded-xl border border-[#2f3336] bg-[#16181c] p-3">
+                    <p className="text-[12.5px] font-semibold text-[#e7e9ea]">
+                      Creator Subscriptions will turn on when you post
+                    </p>
+                    <div className="mt-2 grid grid-cols-3 gap-1.5">
+                      {CREATOR_SUBSCRIPTION_TIERS.map((tier) => {
+                        const active = selectedTierCents === tier.cents
+                        return (
+                          <button
+                            key={tier.cents}
+                            type="button"
+                            onClick={() => setSelectedTierCents(tier.cents)}
+                            className={`min-h-[32px] rounded-lg border text-[12px] font-bold tabular-nums transition-colors ${
+                              active
+                                ? 'border-[#1d9bf0] bg-black text-white'
+                                : 'border-[#2f3336] bg-black/40 text-[#71767b] hover:text-[#e7e9ea]'
+                            }`}
+                          >
+                            {tier.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <label htmlFor={composerId} className="visually-hidden">
                 Write your post
               </label>

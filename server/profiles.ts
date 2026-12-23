@@ -1,6 +1,7 @@
 import path from "node:path";
 import type {
   AuthSessionView,
+  CreatorSubscriptionPriceCents,
   FollowToggleResponse,
   ProfileDetailResponse,
   ProfileUpdateRequest,
@@ -10,6 +11,11 @@ import type {
 import type { AuthService, UserRecord } from "./auth.js";
 import { normalizeHandle } from "./auth.js";
 import { encodeBase58 } from "./base58.js";
+import {
+  ALLOWED_SUBSCRIPTION_PRICES_CENTS,
+  DEFAULT_SUBSCRIPTION_PRICE_CENTS,
+  type CreatorEarningsService,
+} from "./earnings.js";
 import type { FeedService } from "./feed.js";
 import { IQ_CODE_IN_PROGRAM_ID, StewardPolicyEngine } from "./steward.js";
 import { readJsonFile, sha256Hex, stripDashes, writeJsonFileAtomic } from "./storage.js";
@@ -20,7 +26,7 @@ import { readJsonFile, sha256Hex, stripDashes, writeJsonFileAtomic } from "./sto
  * - Profile edits are Steward-signed and persisted cleanly to data/profiles.json.
  */
 
-interface StoredProfileRecord {
+export interface StoredProfileRecord {
   handle: string;
   displayName: string;
   bio: string;
@@ -32,6 +38,15 @@ interface StoredProfileRecord {
   verifiedPermanent: boolean;
   profileTxSignature: string;
   walletAddress: string;
+  subscriptionsEnabled: boolean;
+  subscriptionPriceCents: CreatorSubscriptionPriceCents;
+}
+
+function normalizeSubscriptionPrice(raw: unknown): CreatorSubscriptionPriceCents {
+  return typeof raw === "number" &&
+    ALLOWED_SUBSCRIPTION_PRICES_CENTS.includes(raw as CreatorSubscriptionPriceCents)
+    ? (raw as CreatorSubscriptionPriceCents)
+    : DEFAULT_SUBSCRIPTION_PRICE_CENTS;
 }
 
 const MAX_AVATAR_DATA_BYTES = 280 * 1024;
@@ -92,6 +107,7 @@ export class ProfileService {
   private readonly auth: AuthService;
   private readonly feed: FeedService;
   private readonly steward: StewardPolicyEngine;
+  private readonly earnings?: CreatorEarningsService;
   private readonly profilesByHandle = new Map<string, StoredProfileRecord>();
   private readonly followsByFollower = new Map<string, Set<string>>();
 
@@ -100,17 +116,19 @@ export class ProfileService {
     feed: FeedService,
     steward: StewardPolicyEngine,
     dataDir?: string,
+    earnings?: CreatorEarningsService,
   ) {
     this.auth = auth;
     this.feed = feed;
     this.steward = steward;
+    this.earnings = earnings;
     this.dataFilePath = dataDir ? path.join(dataDir, "profiles.json") : null;
     this.loadFromDisk();
   }
 
   private loadFromDisk(): void {
     const parsed = readJsonFile<{
-      profiles?: Record<string, StoredProfileRecord>;
+      profiles?: Record<string, Partial<StoredProfileRecord>>;
       followsByFollower?: Record<string, string[]>;
     }>(this.dataFilePath);
     if (!parsed) return;
@@ -119,12 +137,28 @@ export class ProfileService {
       for (const [key, rec] of Object.entries(parsed.profiles)) {
         if (rec && typeof rec.handle === "string") {
           const lowerKey = key.toLowerCase();
-          this.profilesByHandle.set(lowerKey, rec);
+          const normalizedRec: StoredProfileRecord = {
+            handle: rec.handle,
+            displayName: typeof rec.displayName === "string" ? rec.displayName : rec.handle,
+            bio: typeof rec.bio === "string" ? rec.bio : "",
+            location: typeof rec.location === "string" ? rec.location : "",
+            website: typeof rec.website === "string" ? rec.website : "",
+            avatarHue: typeof rec.avatarHue === "number" ? rec.avatarHue : 0,
+            ...(rec.avatarUrl ? { avatarUrl: rec.avatarUrl } : {}),
+            joinedAt: typeof rec.joinedAt === "string" ? rec.joinedAt : new Date().toISOString(),
+            verifiedPermanent: Boolean(rec.verifiedPermanent),
+            profileTxSignature:
+              typeof rec.profileTxSignature === "string" ? rec.profileTxSignature : "",
+            walletAddress: typeof rec.walletAddress === "string" ? rec.walletAddress : "",
+            subscriptionsEnabled: Boolean(rec.subscriptionsEnabled),
+            subscriptionPriceCents: normalizeSubscriptionPrice(rec.subscriptionPriceCents),
+          };
+          this.profilesByHandle.set(lowerKey, normalizedRec);
           this.feed.syncUserDisplay(
-            rec.handle,
-            rec.displayName,
-            rec.avatarHue,
-            rec.avatarUrl || null,
+            normalizedRec.handle,
+            normalizedRec.displayName,
+            normalizedRec.avatarHue,
+            normalizedRec.avatarUrl || null,
             false,
           );
         }
@@ -180,19 +214,38 @@ export class ProfileService {
       verifiedPermanent: false,
       profileTxSignature: "",
       walletAddress,
+      subscriptionsEnabled: false,
+      subscriptionPriceCents: DEFAULT_SUBSCRIPTION_PRICE_CENTS,
     };
     this.profilesByHandle.set(key, created);
     this.persistToDisk();
     return created;
   }
 
-  public getAvatarUrlForHandle(handleRaw: string): string | undefined {
+  public resolveProfile(handleRaw: string): StoredProfileRecord | null {
     const normalized = normalizeHandle(handleRaw);
-    if (!normalized) return undefined;
-    const rec = this.profilesByHandle.get(normalized.toLowerCase());
-    if (rec) return rec.avatarUrl || undefined;
-    const user = this.auth.getUserByHandle(normalized);
-    return user?.avatarUrl || undefined;
+    if (!normalized) return null;
+    const key = normalized.toLowerCase();
+    const registeredUser = this.auth.getUserByHandle(normalized);
+    if (registeredUser) {
+      return this.ensureProfileForUser(registeredUser);
+    }
+    return this.profilesByHandle.get(key) || null;
+  }
+
+  public getSubscriptionPriceCents(handleRaw: string): CreatorSubscriptionPriceCents {
+    const rec = this.resolveProfile(handleRaw);
+    return rec ? rec.subscriptionPriceCents : DEFAULT_SUBSCRIPTION_PRICE_CENTS;
+  }
+
+  public enableSubscriptionsIfNeeded(user: UserRecord): StoredProfileRecord {
+    const rec = this.ensureProfileForUser(user);
+    if (!rec.subscriptionsEnabled) {
+      rec.subscriptionsEnabled = true;
+      this.profilesByHandle.set(user.handle.toLowerCase(), rec);
+      this.persistToDisk();
+    }
+    return rec;
   }
 
   private countFollowers(targetHandleLower: string): number {
@@ -214,6 +267,8 @@ export class ProfileService {
   ): UserProfile {
     const key = rec.handle.toLowerCase();
     const viewerLower = viewer ? viewer.handle.toLowerCase() : null;
+    const activeSub =
+      viewer && this.earnings ? this.earnings.getActiveSubscription(viewer.handle, rec.handle) : null;
     return {
       handle: rec.handle,
       displayName: rec.displayName,
@@ -231,6 +286,11 @@ export class ProfileService {
       verifiedPermanent: rec.verifiedPermanent,
       profileTxSignature: rec.profileTxSignature,
       walletAddress: rec.walletAddress,
+      subscriptionsEnabled: rec.subscriptionsEnabled,
+      subscriptionPriceCents: rec.subscriptionPriceCents,
+      subscribersCount: this.earnings ? this.earnings.countActiveSubscribers(rec.handle) : 0,
+      isSubscribedToCreator: Boolean(activeSub),
+      subscriptionExpiresAt: activeSub ? activeSub.expiresAt : null,
     };
   }
 
@@ -238,17 +298,11 @@ export class ProfileService {
     handleRaw: string,
     viewer?: UserRecord | null,
   ): Promise<ProfileDetailResponse | null> {
-    const normalized = normalizeHandle(handleRaw);
-    if (!normalized) return null;
-    const key = normalized.toLowerCase();
-
-    const registeredUser = this.auth.getUserByHandle(normalized);
-    const rec = registeredUser
-      ? this.ensureProfileForUser(registeredUser)
-      : this.profilesByHandle.get(key);
+    const rec = this.resolveProfile(handleRaw);
     if (!rec) return null;
+    const registeredUser = this.auth.getUserByHandle(rec.handle);
 
-    const { posts, mediaPosts, likedPosts } = await this.feed.getPostsForProfile(
+    const { posts, exclusivePosts, mediaPosts, likedPosts } = await this.feed.getPostsForProfile(
       rec.handle,
       viewer,
       registeredUser?.userId || null,
@@ -258,6 +312,7 @@ export class ProfileService {
     return {
       profile,
       posts,
+      exclusivePosts,
       mediaPosts,
       likedPosts: profile.isOwnProfile ? likedPosts : [],
       likesPrivate: true,
@@ -301,6 +356,26 @@ export class ProfileService {
       input.avatarUrl !== undefined ? (avatarCheck.value ?? "") : (rec.avatarUrl ?? "");
     const avatarUrlHash = nextAvatarUrl ? sha256Hex(nextAvatarUrl) : "";
 
+    const nextSubscriptionsEnabled =
+      input.subscriptionsEnabled !== undefined
+        ? Boolean(input.subscriptionsEnabled)
+        : rec.subscriptionsEnabled;
+
+    let nextSubscriptionPriceCents = rec.subscriptionPriceCents;
+    if (input.subscriptionPriceCents !== undefined) {
+      if (
+        typeof input.subscriptionPriceCents !== "number" ||
+        !ALLOWED_SUBSCRIPTION_PRICES_CENTS.includes(input.subscriptionPriceCents)
+      ) {
+        return {
+          ok: false,
+          statusCode: 400,
+          error: "Invalid subscription price. Choose $2.99 (299), $4.99 (499), or $9.99 (999).",
+        };
+      }
+      nextSubscriptionPriceCents = input.subscriptionPriceCents;
+    }
+
     const canonicalProfilePayload = JSON.stringify({
       type: "iq-profile-v1",
       handle: user.handle,
@@ -310,6 +385,8 @@ export class ProfileService {
       website: nextWebsite,
       avatarHue: nextHue,
       avatarUrlHash,
+      subscriptionsEnabled: nextSubscriptionsEnabled,
+      subscriptionPriceCents: nextSubscriptionPriceCents,
       updatedAt: new Date().toISOString(),
     });
     const payloadHash = sha256Hex(canonicalProfilePayload);
@@ -340,6 +417,8 @@ export class ProfileService {
     rec.website = nextWebsite;
     rec.avatarHue = nextHue;
     rec.avatarUrl = nextAvatarUrl;
+    rec.subscriptionsEnabled = nextSubscriptionsEnabled;
+    rec.subscriptionPriceCents = nextSubscriptionPriceCents;
     rec.verifiedPermanent = true;
     rec.profileTxSignature = encodeBase58(signed.signature);
     rec.walletAddress = this.auth.getEffectiveSolanaAddress(user) || rec.walletAddress;
@@ -378,10 +457,7 @@ export class ProfileService {
       return { ok: false, statusCode: 400, error: "You cannot follow your own profile" };
     }
 
-    const registeredTarget = this.auth.getUserByHandle(normalized);
-    const rec =
-      this.profilesByHandle.get(targetLower) ||
-      (registeredTarget ? this.ensureProfileForUser(registeredTarget) : undefined);
+    const rec = this.resolveProfile(normalized);
     if (!rec) {
       return { ok: false, statusCode: 404, error: "Profile not found" };
     }
