@@ -68,8 +68,11 @@ describe("Production Security, Env Loader, Rate Limiting & Stripe Webhooks", () 
     const base = `http://127.0.0.1:${port}`;
 
     try {
-      const healthRes = await fetch(`${base}/api/health`);
+      const healthRes = await fetch(`${base}/api/health`, {
+        headers: { Origin: "capacitor://localhost" },
+      });
       assert.equal(healthRes.status, 200);
+      assert.equal(healthRes.headers.get("access-control-allow-origin"), "capacitor://localhost");
       assert.equal(healthRes.headers.get("x-content-type-options"), "nosniff");
       assert.equal(healthRes.headers.get("referrer-policy"), "no-referrer");
       assert.equal(healthRes.headers.get("x-frame-options"), "SAMEORIGIN");
@@ -344,7 +347,22 @@ describe("Installable Mobile PWA Assets, Clean-Clone Boot & Repo Hygiene", () =>
     const macHomeRe = new RegExp(["/Us", "ers/"].join(""));
     const dashRe = /[\u2013\u2014]/;
 
-    const skipDirs = new Set(["node_modules", "dist", ".git", "data"]);
+    const skipDirs = new Set([
+      "node_modules",
+      "dist",
+      ".git",
+      "data",
+      "build",
+      ".gradle",
+      "DerivedData",
+      "Pods",
+      "capacitor-cordova-android-plugins",
+      "capacitor-cordova-ios-plugins",
+    ]);
+    const skipRelDirs = new Set([
+      "ios/App/App/public",
+      "android/app/src/main/assets/public",
+    ]);
     const textExts = new Set([
       ".ts",
       ".tsx",
@@ -376,7 +394,10 @@ describe("Installable Mobile PWA Assets, Clean-Clone Boot & Repo Hygiene", () =>
         if (skipDirs.has(entry.name)) continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          walk(full);
+          const relDir = path.relative(REPO_ROOT, full).replace(/\\/g, "/");
+          if (!skipRelDirs.has(relDir)) {
+            walk(full);
+          }
         } else if (entry.isFile()) {
           if (
             entry.name === "package-lock.json" ||

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Film, Heart, MessageCircle, Play, Share, Zap } from 'lucide-react'
+import { resolveApiUrl } from '@/lib/api'
 import type { BoostAmountCents, FeedPost } from '@/lib/types'
 import { UserAvatar } from './UserAvatar'
 
@@ -46,7 +47,10 @@ export function PostCard({
 }: PostCardProps) {
   const [boostMenuOpen, setBoostMenuOpen] = useState(false)
   const [boosting, setBoosting] = useState(false)
-  const posterSrc = post.videoPosterUrl || post.mediaUrl
+  const rawPosterSrc = post.videoPosterUrl || post.mediaUrl
+  const posterSrc = rawPosterSrc ? resolveApiUrl(rawPosterSrc) : undefined
+  const videoSrc = post.videoUrl ? resolveApiUrl(post.videoUrl) : undefined
+  const mediaSrc = post.mediaUrl ? resolveApiUrl(post.mediaUrl) : undefined
 
   const handleSelectBoost = async (amountCents: BoostAmountCents) => {
     if (!onBoost || boosting) return
@@ -115,7 +119,7 @@ export function PostCard({
         </button>
 
         {/* Inline playable video frame OR photo attachment */}
-        {post.videoUrl ? (
+        {videoSrc ? (
           <div className="mt-2.5 overflow-hidden rounded-2xl border border-white/10 bg-[#0b0b0c]">
             {isPlayingVideo ? (
               <div className="relative aspect-video w-full bg-black">
@@ -126,7 +130,7 @@ export function PostCard({
                   playsInline
                   preload="metadata"
                   poster={posterSrc}
-                  src={post.videoUrl}
+                  src={videoSrc}
                   className="h-full w-full object-contain"
                 >
                   <track kind="captions" label="English" />
@@ -189,14 +193,14 @@ export function PostCard({
               </button>
             )}
           </div>
-        ) : post.mediaUrl ? (
+        ) : mediaSrc ? (
           <button
             type="button"
             onClick={() => onOpenPost(post.id)}
             className="mt-2.5 block w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0b0b0c]"
           >
             <img
-              src={post.mediaUrl}
+              src={mediaSrc}
               alt={`Attachment shared by ${post.authorName}`}
               loading="lazy"
               className="aspect-video w-full object-cover"

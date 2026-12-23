@@ -47,6 +47,7 @@ import {
   encryptMessageForPeer,
   getOrCreateDeviceKeypair,
 } from './lib/crypto'
+import { registerNativeBackHandler, tapHaptic } from './lib/native'
 import { useColorScheme } from './lib/theme'
 import type {
   AuthConfigResponse,
@@ -188,6 +189,7 @@ export function App() {
 
   const handleTabChange = useCallback(
     (tab: TabId) => {
+      tapHaptic('light')
       if (tab === activeTab && navStack.length === 0) {
         setScrollToTopSignal((n) => n + 1)
         return
@@ -198,9 +200,53 @@ export function App() {
     [activeTab, navStack.length],
   )
 
+  const handleNativeBackRef = useRef<() => boolean>(() => false)
+  handleNativeBackRef.current = () => {
+    if (settingsOpen) {
+      setSettingsOpen(false)
+      return true
+    }
+    if (billingOpen) {
+      setBillingOpen(false)
+      return true
+    }
+    if (saveVaultOpen) {
+      setSaveVaultOpen(false)
+      return true
+    }
+    if (editProfileOpen) {
+      setEditProfileOpen(false)
+      return true
+    }
+    if (createPoolOpen) {
+      setCreatePoolOpen(false)
+      return true
+    }
+    if (composeOpen) {
+      setComposeOpen(false)
+      return true
+    }
+    if (navStack.length > 0) {
+      popNav()
+      return true
+    }
+    if (activeTab === 'chat' && selectedChatPeer !== null) {
+      setSelectedChatPeer(null)
+      return true
+    }
+    if (activeTab !== 'feed') {
+      setActiveTab('feed')
+      return true
+    }
+    return false
+  }
+
+  useEffect(() => registerNativeBackHandler(() => handleNativeBackRef.current()), [])
+
   const openBilling = useCallback(
     (tab: 'plans' | 'credits' = 'plans') => {
       if (!session) return
+      tapHaptic('light')
       setBillingTab(tab)
       setBillingOpen(true)
     },
@@ -412,6 +458,7 @@ export function App() {
   const handlePublishPost = async (params: { body: string; tag: FeedTag }) => {
     try {
       const res = await createFeedPost(params)
+      tapHaptic('medium')
       setPosts((prev) => [res.post, ...prev])
       setUsage(res.usage)
       setJustSavedPost(true)
@@ -428,6 +475,7 @@ export function App() {
   }
 
   const handleLikePost = async (postId: string) => {
+    tapHaptic('light')
     setPosts((prev) =>
       prev.map((post) => {
         if (post.id !== postId) return post
@@ -457,6 +505,7 @@ export function App() {
     async (postId: string, amountCents: BoostAmountCents) => {
       try {
         const res = await boostFeedPost(postId, amountCents)
+        tapHaptic('medium')
         setPosts((prev) =>
           prev.map((post) =>
             post.id === res.postId
@@ -525,6 +574,7 @@ export function App() {
 
   const handleCreatePool = async (input: CreatePoolInput) => {
     const res = await createPool(input)
+    tapHaptic('medium')
     setPools((prev) => [res.pool, ...prev])
     showToast('Pool created')
     announce(`Pool ${res.pool.title} created`)
@@ -533,6 +583,7 @@ export function App() {
   const handlePledgePool = async (poolId: string, amountCents: number) => {
     try {
       const res = await pledgePool(poolId, amountCents)
+      tapHaptic('medium')
       upsertPool(res.pool)
       setUsage(res.usage)
       if (res.graduated) {
@@ -616,6 +667,7 @@ export function App() {
     const envelope = await encryptMessageForPeer(peer.dmPublicKeyHex, plaintext)
     try {
       const res = await sendEncryptedDm({ recipientHandle: peer.handle, envelope })
+      tapHaptic('light')
       setUsage(res.usage)
 
       setConversations((prev) => {
@@ -655,6 +707,7 @@ export function App() {
   }) => {
     try {
       const res = await createVaultItem(params)
+      tapHaptic('medium')
       setVaultItems((prev) => [res.item, ...prev])
       setUsage(res.usage)
       setVaultSavedLabel(`${res.item.title} saved to Vault`)
@@ -774,7 +827,10 @@ export function App() {
           activeTab === 'feed' && feedTab !== 'pools' ? (
             <button
               type="button"
-              onClick={() => setComposeOpen(true)}
+              onClick={() => {
+                tapHaptic('light')
+                setComposeOpen(true)
+              }}
               aria-label="New post"
               className="inline-flex size-12 items-center justify-center rounded-full bg-white text-black shadow-[0_10px_28px_-8px_rgb(0_0_0/0.75)] transition-transform hover:opacity-90 active:scale-95"
             >

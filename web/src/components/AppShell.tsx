@@ -204,7 +204,8 @@ export function AppShell({
               {/* Soft OLED black fade behind floating 4-tab Liquid Glass dock */}
               <div
                 aria-hidden="true"
-                className={`${hideBottomFadeClass} pointer-events-none absolute inset-x-0 bottom-0 z-20 h-20 bg-gradient-to-t from-black via-black/80 to-transparent`}
+                className={`${hideBottomFadeClass} pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black via-black/80 to-transparent`}
+                style={{ height: 'calc(5rem + env(safe-area-inset-bottom, 0px))' }}
               />
 
               {/* Compact Icon-Only Floating 4-Tab Liquid Glass Bottom Dock */}

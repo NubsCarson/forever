@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ArrowUp, ChevronLeft, Film, Heart, Play, Share, Zap } from 'lucide-react'
-import { ApiError, createPostComment, fetchPostComments } from '@/lib/api'
+import { ApiError, createPostComment, fetchPostComments, resolveApiUrl } from '@/lib/api'
 import type {
   AuthSessionView,
   BillingUsageResponse,
@@ -152,7 +152,10 @@ export function PostThreadView({
   }
 
   const activePost = post
-  const posterSrc = activePost?.videoPosterUrl || activePost?.mediaUrl
+  const rawPosterSrc = activePost?.videoPosterUrl || activePost?.mediaUrl
+  const posterSrc = rawPosterSrc ? resolveApiUrl(rawPosterSrc) : undefined
+  const videoSrc = activePost?.videoUrl ? resolveApiUrl(activePost.videoUrl) : undefined
+  const mediaSrc = activePost?.mediaUrl ? resolveApiUrl(activePost.mediaUrl) : undefined
 
   return (
     <section
@@ -237,7 +240,7 @@ export function PostThreadView({
                 {activePost.body}
               </p>
 
-              {activePost.videoUrl ? (
+              {videoSrc ? (
                 <div className="mt-3 overflow-hidden rounded-2xl border border-white/10 bg-[#0b0b0c]">
                   {playingVideo ? (
                     <div className="relative aspect-video w-full bg-black">
@@ -248,7 +251,7 @@ export function PostThreadView({
                         playsInline
                         preload="metadata"
                         poster={posterSrc}
-                        src={activePost.videoUrl}
+                        src={videoSrc}
                         className="h-full w-full object-contain"
                       >
                         <track kind="captions" label="English" />
@@ -290,10 +293,10 @@ export function PostThreadView({
                     </button>
                   )}
                 </div>
-              ) : activePost.mediaUrl ? (
+              ) : mediaSrc ? (
                 <div className="mt-3 overflow-hidden rounded-2xl border border-white/10 bg-[#0b0b0c]">
                   <img
-                    src={activePost.mediaUrl}
+                    src={mediaSrc}
                     alt={`Attachment shared by ${activePost.authorName}`}
                     className="aspect-video w-full object-cover"
                   />

@@ -147,7 +147,7 @@ function applySecurityHeaders(res: http.ServerResponse): void {
 
 function applyCors(req: http.IncomingMessage, res: http.ServerResponse): void {
   const origin = req.headers.origin;
-  if (origin && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) {
+  if (origin && /^(https?|capacitor):\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Vary", "Origin");

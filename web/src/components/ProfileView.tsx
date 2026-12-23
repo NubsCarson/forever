@@ -308,7 +308,7 @@ export function ProfileView({
               className="profile-banner-texture relative z-0 h-24 w-full border-b border-white/[0.07]"
               style={
                 embedded
-                  ? { paddingTop: 'env(safe-area-inset-top, 0px)' }
+                  ? { height: 'calc(6rem + env(safe-area-inset-top, 0px))' }
                   : undefined
               }
             >
@@ -317,7 +317,8 @@ export function ProfileView({
                   type="button"
                   onClick={onOpenSettings}
                   aria-label="Open Settings"
-                  className="absolute top-3 right-3 z-10 inline-flex size-9 items-center justify-center rounded-full border border-white/14 bg-black/70 text-white/85 backdrop-blur-md transition-colors hover:border-white/30 hover:text-white"
+                  style={{ top: 'calc(0.75rem + env(safe-area-inset-top, 0px))' }}
+                  className="absolute right-3 z-10 inline-flex size-9 items-center justify-center rounded-full border border-white/14 bg-black/70 text-white/85 backdrop-blur-md transition-colors hover:border-white/30 hover:text-white"
                 >
                   <Settings className="size-[17px]" aria-hidden="true" />
                 </button>

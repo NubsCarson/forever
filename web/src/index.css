@@ -30,6 +30,7 @@
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
     background-color: var(--surface-canvas);
     color: var(--ink-primary);
   }
@@ -92,6 +93,8 @@
 
 .forever-stage {
   container: app / inline-size;
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 .forever-scroller {

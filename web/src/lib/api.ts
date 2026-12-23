@@ -37,6 +37,14 @@ import type {
 } from './types'
 
 const TOKEN_STORAGE_KEY = 'forever_session_token_v1'
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '')
+
+export function resolveApiUrl(path: string): string {
+  if (!API_BASE_URL || /^https?:\/\//i.test(path) || path.startsWith('data:')) {
+    return path
+  }
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
+}
 
 export class ApiError extends Error {
   status: number
@@ -75,7 +83,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set('Authorization', `Bearer ${token}`)
   }
 
-  const response = await fetch(path, {
+  const response = await fetch(resolveApiUrl(path), {
     ...init,
     headers,
     credentials: 'include',
@@ -382,10 +390,11 @@ export async function createVaultItem(params: {
 }
 
 export function vaultRawHref(rawUrl: string): string {
+  const resolved = resolveApiUrl(rawUrl)
   const token = getStoredToken()
-  if (!token) return rawUrl
-  const sep = rawUrl.includes('?') ? '&' : '?'
-  return `${rawUrl}${sep}token=${encodeURIComponent(token)}`
+  if (!token) return resolved
+  const sep = resolved.includes('?') ? '&' : '?'
+  return `${resolved}${sep}token=${encodeURIComponent(token)}`
 }
 
 export async function fetchAccountAdvanced(): Promise<AccountAdvancedResponse> {
@@ -411,7 +420,7 @@ export async function evaluateStewardGuard(params: {
   const token = getStoredToken()
   const headers = new Headers({ 'Content-Type': 'application/json' })
   if (token) headers.set('Authorization', `Bearer ${token}`)
-  const res = await fetch('/api/steward/evaluate', {
+  const res = await fetch(resolveApiUrl('/api/steward/evaluate'), {
     method: 'POST',
     headers,
     credentials: 'include',
