@@ -38,6 +38,7 @@ export function getBlockchanTableId(): string {
 }
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const OFFLINE_CACHE_TTL_MS = 15 * 1000;
 const SAFE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{3,128}$/;
 
 function escapeXml(value: string): string {
@@ -365,7 +366,8 @@ export class WatchService {
     updatedAt: string;
   }> {
     const now = Date.now();
-    if (!forceRefresh && this.cachedVideos && now - this.lastFetchedAt < CACHE_TTL_MS) {
+    const ttlMs = this.cachedSource === "offline" ? OFFLINE_CACHE_TTL_MS : CACHE_TTL_MS;
+    if (!forceRefresh && this.cachedVideos && now - this.lastFetchedAt < ttlMs) {
       return {
         videos: this.cachedVideos,
         source: this.cachedSource,

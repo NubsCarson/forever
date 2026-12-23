@@ -8,6 +8,7 @@ import { isValidSolanaPubkey } from "./base58.js";
  */
 
 const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
+const JWKS_FORCE_REFRESH_COOLDOWN_MS = 60 * 1000;
 
 const jwksCache = new Map<string, { keys: crypto.JsonWebKey[]; fetchedAt: number }>();
 
@@ -65,8 +66,11 @@ function extractSolanaWalletFromLinkedAccounts(raw: unknown): string | null {
 async function loadJwksKeys(jwksUrl: string, forceRefresh = false): Promise<crypto.JsonWebKey[]> {
   const now = Date.now();
   const cached = jwksCache.get(jwksUrl);
-  if (!forceRefresh && cached && now - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
-    return cached.keys;
+  if (cached) {
+    const ttl = forceRefresh ? JWKS_FORCE_REFRESH_COOLDOWN_MS : JWKS_CACHE_TTL_MS;
+    if (now - cached.fetchedAt < ttl) {
+      return cached.keys;
+    }
   }
 
   const res = await fetch(jwksUrl, {

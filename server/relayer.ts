@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { RelayerReceipt } from "../shared/types.js";
 import { decodeBase58, encodeBase58 } from "./base58.js";
 import {
+  ED25519_PKCS8_PREFIX,
   IQ_CODE_IN_PROGRAM_ID,
   StewardPolicyEngine,
   verifyEd25519SignatureHex,
@@ -26,7 +27,6 @@ export const LAMPORTS_PER_SOL = 1_000_000_000;
 export const LAMPORTS_PER_MIB = Math.round(SOL_PER_MIB * LAMPORTS_PER_SOL);
 export const IQ_CHUNK_BYTES = 900;
 const BASE_TX_FEE_LAMPORTS = 5_000;
-const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 
 export function estimateCodeInRentLamports(payloadBytes: number): {
   chunkCount: number;

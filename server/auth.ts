@@ -307,9 +307,6 @@ export class AuthService {
         linkedSolanaAddress = await fetchPrivyUserSolanaWallet(verified.sub, appId, appSecret);
       }
     }
-    if (!linkedSolanaAddress && input.solanaAddress && isValidSolanaPubkey(input.solanaAddress.trim())) {
-      linkedSolanaAddress = input.solanaAddress.trim();
-    }
 
     let user: UserRecord | undefined;
     const existingByDid = this.userIdByPrivyDid.get(verified.sub);

@@ -32,7 +32,7 @@ export const DEFAULT_DENIED_PROGRAMS = [
 ];
 
 // ASN.1 DER prefixes for 32-byte raw Ed25519 keys (RFC 8410)
-const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+export const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 export interface StewardVaultRecord {
