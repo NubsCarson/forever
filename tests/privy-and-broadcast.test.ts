@@ -96,20 +96,24 @@ describe("Privy ES256 JWKS Auth, Fail-Closed Stripe Checkout, Solana Broadcast &
         privyEnabled: true,
         privyAppId: appId,
         billingEnabled: false,
+        localBillingEnabled: false,
         broadcastEnabled: false,
       });
 
       const disabledCfg = (await fetch(`${disabledBase}/api/auth/config`).then((r) => r.json())) as AuthConfigResponse;
       assert.equal(disabledCfg.privyEnabled, false);
       assert.equal(disabledCfg.privyAppId, null);
+      assert.equal(disabledCfg.localBillingEnabled, false);
 
-      // Disabled Privy endpoint fails closed with 503
+      // Disabled Privy endpoint fails closed with 503 and clean consumer error copy
       const disabledPost = await fetch(`${disabledBase}/api/auth/privy`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: "a.b.c" }),
       });
       assert.equal(disabledPost.status, 503);
+      const disabledPostBody = (await disabledPost.json()) as { error: string };
+      assert.equal(disabledPostBody.error.includes("PRIVY_APP_ID"), false);
 
       // 2. Unit-level checks for expired, wrong aud, wrong iss, bad sig, unsupported alg
       const validToken = signEs256Jwt(
@@ -254,6 +258,9 @@ describe("Privy ES256 JWKS Auth, Fail-Closed Stripe Checkout, Solana Broadcast &
           body: JSON.stringify(body),
         });
         assert.equal(res.status, 503, `${endpoint} must fail closed with 503 when billing is unset`);
+        const errBody = (await res.json()) as { error: string };
+        assert.match(errBody.error, /Subscriptions are not enabled/i);
+        assert.equal(errBody.error.includes("STRIPE_SECRET_KEY"), false);
       }
 
       // 2. Configured server calls real Stripe Checkout API and does NOT mint credits before webhook
@@ -357,7 +364,12 @@ describe("Privy ES256 JWKS Auth, Fail-Closed Stripe Checkout, Solana Broadcast &
         contentSha256: sha256,
       });
       assert.equal(fail503.ok, false);
-      if (!fail503.ok) assert.equal(fail503.statusCode, 503);
+      if (!fail503.ok) {
+        assert.equal(fail503.statusCode, 503);
+        assert.match(fail503.error, /On-chain publishing is not configured/i);
+        assert.equal(fail503.error.includes("SOLANA_RPC_URL"), false);
+        assert.equal(fail503.error.includes("FOREVER_DRY_RUN"), false);
+      }
       assert.equal(calls, 0);
 
       // 2. Live broadcast routes sendTransaction to IQLABS_SENDER_URL first

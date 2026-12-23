@@ -263,7 +263,7 @@ export class AuthService {
       return {
         ok: false,
         statusCode: 503,
-        error: "Privy authentication is not configured (PRIVY_APP_ID is unset).",
+        error: "Privy sign-in is not enabled on this server yet.",
       };
     }
 

@@ -31,6 +31,7 @@ export function VaultTab({
   const [togglingExtra, setTogglingExtra] = useState(false)
   const [extraError, setExtraError] = useState<string | null>(null)
   const [kindFilter, setKindFilter] = useState<'all' | 'note' | 'photo' | 'file'>('all')
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({})
 
   const isSubscribed = Boolean(usage?.isSubscribed)
   const usagePercent = Math.max(0, Math.min(100, usage?.usagePercent ?? 0))
@@ -44,7 +45,7 @@ export function VaultTab({
     try {
       await onToggleAutoExtraUsage(!usage.autoUseExtraCredits)
     } catch (err) {
-      setExtraError(err instanceof Error ? err.message : 'Could not update extra usage setting.')
+      setExtraError(err instanceof Error ? err.message : 'Could not update extra credits setting.')
     } finally {
       setTogglingExtra(false)
     }
@@ -52,70 +53,75 @@ export function VaultTab({
 
   return (
     <div
-      className="mx-auto flex w-full max-w-3xl flex-col gap-3"
-      style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))' }}
+      className="mx-auto flex w-full max-w-[600px] flex-col gap-4 bg-black"
+      style={{ paddingTop: 'max(0.875rem, env(safe-area-inset-top, 0px))' }}
     >
-      {/* Top Section: Plan & Usage or Calm Subscribe Card */}
+      {/* Plan & Usage Card */}
       {!session ? null : !isSubscribed ? (
         <section
           aria-label="Subscribe to Forever"
-          className="pass-card-surface rounded-[20px] p-4 text-white"
+          className="rounded-2xl border border-[#2f3336] bg-[#16181c] p-4 text-[#e7e9ea]"
         >
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-[11px] font-medium tracking-wider text-white/55 uppercase">
+              <p className="text-[11px] font-semibold tracking-wider text-[#71767b] uppercase">
                 Plan & Usage
               </p>
-              <h2 className="mt-1 text-[19px] leading-tight font-semibold tracking-tight">
+              <h2 className="mt-1 text-[19px] leading-tight font-bold tracking-tight text-white">
                 Subscribe to Forever
               </h2>
             </div>
-            <span className="shrink-0 rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-white/80">
+            <span className="shrink-0 rounded-full border border-[#2f3336] bg-black px-2.5 py-1 text-[11.5px] font-semibold text-[#e7e9ea]">
               From $4.99/mo
             </span>
           </div>
 
-          <p className="mt-2 text-[13px] leading-relaxed text-white/70">
-            Prepaid monthly plans with transparent monthly usage and optional extra credits. Subscribe via Stripe Checkout when ready to post, chat, or save to Vault.
+          <p className="mt-2 text-[13.5px] leading-relaxed text-[#71767b]">
+            Choose a monthly plan to publish posts, send private messages, and save photos and notes
+            in your Vault.
           </p>
 
           {usage && usage.extraCreditsCents > 0 && (
-            <div className="mt-3 flex items-center justify-between rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-[12px]">
-              <span className="text-white/70">Prepaid Extra Usage</span>
-              <span className="font-semibold tabular-nums">{usage.extraCreditsDisplay}</span>
+            <div className="mt-3 flex items-center justify-between rounded-xl border border-[#2f3336] bg-black px-3 py-2 text-[12.5px]">
+              <span className="text-[#71767b]">Extra Credits</span>
+              <span className="font-semibold text-[#e7e9ea] tabular-nums">
+                {usage.extraCreditsDisplay}
+              </span>
             </div>
           )}
 
           <button
             type="button"
             onClick={() => onOpenBilling('plans')}
-            className="mt-3.5 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-white px-4 text-[14px] font-semibold text-black transition-opacity hover:opacity-90"
+            className="mt-3.5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[#eff3f4] px-4 text-[14px] font-bold text-black transition-opacity hover:bg-white"
           >
             <CreditCard className="size-4" aria-hidden="true" />
-            <span>Choose a Monthly Plan</span>
+            <span>Choose a Plan</span>
           </button>
         </section>
       ) : (
-        <section aria-label="Plan and Usage" className="surface-card rounded-[18px] p-3.5">
-          {/* Compact plan + monthly usage progress */}
+        <section
+          aria-label="Plan and Usage"
+          className="rounded-2xl border border-[#2f3336] bg-[#16181c] p-4"
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-baseline gap-1.5">
-              <h2 className="truncate text-[15px] leading-tight font-semibold tracking-tight text-white">
-                {usage?.planName ?? 'Forever'}
+              <h2 className="truncate text-[16px] leading-tight font-bold tracking-tight text-[#e7e9ea]">
+                {usage?.planName ?? 'Starter'}
               </h2>
-              <span className="shrink-0 text-[12px] text-[#8e8e98] tabular-nums">
+              <span className="shrink-0 text-[12.5px] text-[#71767b] tabular-nums">
                 {usage?.priceDisplay ?? '$4.99/mo'}
               </span>
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              <span className="text-[13px] font-semibold text-white tabular-nums">
+              <span className="text-[13px] font-bold text-[#e7e9ea] tabular-nums">
                 {usagePercent}% used
               </span>
               <button
                 type="button"
                 onClick={() => onOpenBilling('plans')}
-                className="inline-flex min-h-[28px] items-center rounded-full border border-white/12 bg-black px-2.5 text-[11.5px] font-medium text-white transition-colors hover:border-white/25"
+                className="inline-flex min-h-[30px] items-center rounded-full border border-[#2f3336] bg-black px-3 text-[12px] font-semibold text-[#e7e9ea] transition-colors hover:border-[#71767b]"
               >
                 Change
               </button>
@@ -128,45 +134,42 @@ export function VaultTab({
             aria-valuenow={usagePercent}
             aria-valuemin={0}
             aria-valuemax={100}
-            className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#1a1a1e]"
+            className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#2f3336]"
           >
             <div
               className={`h-full rounded-full transition-[width] duration-300 ${
-                usagePercent >= 90 ? 'bg-[#2997ff]' : 'bg-white'
+                usagePercent >= 90 ? 'bg-[#1d9bf0]' : 'bg-[#eff3f4]'
               }`}
               style={{ width: usagePercent > 0 ? `max(6px, ${usagePercent}%)` : '0%' }}
             />
           </div>
 
-          <p className="mt-1.5 text-[11.5px] text-[#8e8e98]">
+          <p className="mt-1.5 text-[12px] text-[#71767b]">
             Resets {usage ? formatDateShort(usage.renewsAt) : 'monthly'}
-            {usage?.usingExtraCredits ? ' · Using Extra Usage' : ''}
+            {usage?.usingExtraCredits ? ' · Using Extra Credits' : ''}
           </p>
 
-          <div className="my-2.5 h-px bg-white/10" />
+          <div className="my-3 h-px bg-[#2f3336]" />
 
-          {/* Compact Extra Usage row */}
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[13px] font-semibold tracking-tight text-white tabular-nums">
-                  {usage?.extraCreditsDisplay ?? '$0.00'}{' '}
-                  <span className="text-[12px] font-normal text-[#8e8e98]">extra credits</span>
-                </p>
-              </div>
+              <p className="min-w-0 truncate text-[13.5px] font-bold text-[#e7e9ea] tabular-nums">
+                {usage?.extraCreditsDisplay ?? '$0.00'}{' '}
+                <span className="text-[12.5px] font-normal text-[#71767b]">extra credits</span>
+              </p>
 
               <button
                 type="button"
                 onClick={() => onOpenBilling('credits')}
-                className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-full bg-white px-3 text-[12px] font-semibold text-black transition-opacity hover:opacity-90"
+                className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-full bg-[#eff3f4] px-3 text-[12px] font-bold text-black transition-opacity hover:bg-white"
               >
-                <Plus className="size-3.5 stroke-[2.4]" aria-hidden="true" />
+                <Plus className="size-3.5 stroke-[2.5]" aria-hidden="true" />
                 <span>Add Credits</span>
               </button>
             </div>
 
             <div className="flex items-center justify-between gap-3">
-              <span id="auto-extra-usage-label" className="text-[12px] leading-snug text-[#8e8e98]">
+              <span id="auto-extra-usage-label" className="text-[12.5px] leading-snug text-[#71767b]">
                 Auto-use when plan hits 100%
               </span>
 
@@ -177,15 +180,15 @@ export function VaultTab({
                 aria-checked={Boolean(usage?.autoUseExtraCredits)}
                 disabled={togglingExtra}
                 onClick={() => void handleToggleAutoUse()}
-                className={`relative inline-flex h-[24px] w-[42px] shrink-0 items-center rounded-full p-[3px] transition-colors disabled:opacity-50 ${
+                className={`relative inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full p-[3px] transition-colors disabled:opacity-50 ${
                   usage?.autoUseExtraCredits
-                    ? 'bg-emerald-500'
-                    : 'bg-[#1a1a1e] ring-1 ring-inset ring-white/12'
+                    ? 'bg-[#00ba7c]'
+                    : 'bg-black ring-1 ring-inset ring-[#2f3336]'
                 }`}
               >
                 <span
                   aria-hidden="true"
-                  className={`block size-[18px] rounded-full bg-white shadow-xs transition-transform ${
+                  className={`block size-[20px] rounded-full bg-white transition-transform ${
                     usage?.autoUseExtraCredits ? 'translate-x-[18px]' : 'translate-x-0'
                   }`}
                 />
@@ -193,7 +196,7 @@ export function VaultTab({
             </div>
 
             {extraError && (
-              <p role="alert" className="text-[12px] font-medium text-rose-400">
+              <p role="alert" className="text-[12px] font-medium text-[#f4212e]">
                 {extraError}
               </p>
             )}
@@ -204,33 +207,33 @@ export function VaultTab({
       {justSavedLabel && (
         <div
           role="status"
-          className="flex items-center gap-1.5 rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-3.5 py-2 text-[12.5px] font-medium text-emerald-400"
+          className="flex items-center gap-1.5 rounded-xl border border-[#00ba7c]/25 bg-[#00ba7c]/10 px-3.5 py-2 text-[13px] font-medium text-[#00ba7c]"
         >
           <Check className="size-4 shrink-0" aria-hidden="true" />
           <span>{justSavedLabel}</span>
         </div>
       )}
 
-      {/* Saved in Vault 2-column grid */}
-      <section aria-label="Saved in Vault" className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between gap-2 px-0.5">
+      {/* Saved in Vault */}
+      <section aria-label="Saved in Vault" className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-baseline gap-2">
-            <h2 className="text-[15px] font-semibold tracking-tight text-white">Saved in Vault</h2>
-            <span className="text-[12px] text-[#8e8e98] tabular-nums">{items.length}</span>
+            <h2 className="text-[16px] font-bold tracking-tight text-[#e7e9ea]">Saved in Vault</h2>
+            <span className="text-[13px] text-[#71767b] tabular-nums">{items.length}</span>
           </div>
 
           <button
             type="button"
             onClick={onOpenSaveSheet}
-            className="inline-flex min-h-[32px] items-center gap-1 rounded-full bg-white px-3 text-[12px] font-semibold text-black transition-opacity hover:opacity-90"
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-[#eff3f4] px-3.5 text-[12.5px] font-bold text-black transition-opacity hover:bg-white"
           >
-            <Plus className="size-3.5 stroke-[2.4]" aria-hidden="true" />
+            <Plus className="size-3.5 stroke-[2.5]" aria-hidden="true" />
             <span>Save</span>
           </button>
         </div>
 
         {session && items.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
             {(
               [
                 { id: 'all', label: 'All' },
@@ -243,10 +246,10 @@ export function VaultTab({
                 key={f.id}
                 type="button"
                 onClick={() => setKindFilter(f.id)}
-                className={`shrink-0 rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
+                className={`shrink-0 rounded-full px-3 py-1 text-[12.5px] font-semibold transition-colors ${
                   kindFilter === f.id
-                    ? 'bg-white text-black'
-                    : 'border border-white/10 bg-[#0b0b0c] text-[#8e8e98] hover:text-white'
+                    ? 'bg-[#eff3f4] text-black'
+                    : 'border border-[#2f3336] bg-[#16181c] text-[#71767b] hover:text-[#e7e9ea]'
                 }`}
               >
                 {f.label}
@@ -256,38 +259,43 @@ export function VaultTab({
         )}
 
         {!session ? (
-          <div className="surface-card flex flex-col items-center gap-2 rounded-[18px] p-5 text-center">
-            <Lock className="size-5 text-[#8e8e98]" aria-hidden="true" />
-            <p className="text-[14px] font-semibold text-white">Sign in to open your Vault</p>
-            <p className="text-[12px] text-[#8e8e98]">
+          <div className="flex flex-col items-center gap-2 rounded-2xl border border-[#2f3336] bg-[#16181c] p-6 text-center">
+            <Lock className="size-5 text-[#71767b]" aria-hidden="true" />
+            <p className="text-[15px] font-bold text-[#e7e9ea]">Sign in to open your Vault</p>
+            <p className="text-[13px] text-[#71767b]">
               Your notes, photos, and files appear here.
             </p>
           </div>
         ) : loading && items.length === 0 ? (
           <div className="grid grid-cols-2 gap-2.5">
             {[0, 1].map((i) => (
-              <div key={i} className="surface-card aspect-[4/4.3] animate-pulse rounded-[16px]" />
+              <div
+                key={i}
+                className="aspect-[4/4.3] animate-pulse rounded-2xl border border-[#2f3336] bg-[#16181c]"
+              />
             ))}
           </div>
         ) : items.length === 0 ? (
-          <div className="surface-card rounded-[18px] p-5 text-center">
-            <p className="text-[14px] font-semibold text-white">Your Vault is empty</p>
-            <p className="mt-1 text-[12px] text-[#8e8e98]">
+          <div className="rounded-2xl border border-[#2f3336] bg-[#16181c] p-6 text-center">
+            <p className="text-[15px] font-bold text-[#e7e9ea]">Your Vault is empty</p>
+            <p className="mt-1 text-[13px] text-[#71767b]">
               Tap Save above to store a note, photo, or file.
             </p>
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="surface-card rounded-[18px] p-5 text-center">
-            <p className="text-[14px] font-semibold text-white">No matching items</p>
+          <div className="rounded-2xl border border-[#2f3336] bg-[#16181c] p-6 text-center">
+            <p className="text-[15px] font-bold text-[#e7e9ea]">No matching items</p>
           </div>
         ) : (
           <ul role="list" className="grid grid-cols-2 gap-2.5 @[38rem]:grid-cols-3">
             {filteredItems.map((item) => {
               const rawHref = vaultRawHref(item.rawUrl)
-              const isImage = item.kind === 'photo' || item.mime.startsWith('image/')
+              const isImage =
+                (item.kind === 'photo' || item.mime.startsWith('image/')) &&
+                !failedThumbIds[item.id]
               return (
                 <li key={item.id}>
-                  <article className="surface-card group flex h-full flex-col overflow-hidden rounded-[16px] transition-colors hover:border-white/20">
+                  <article className="group flex h-full flex-col overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c] transition-colors hover:border-[#71767b]">
                     <a
                       href={rawHref}
                       target="_blank"
@@ -295,34 +303,37 @@ export function VaultTab({
                       className="flex h-full flex-col focus-visible:outline-none"
                     >
                       {isImage ? (
-                        <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#121214]">
+                        <div className="relative aspect-[4/3] w-full overflow-hidden bg-black">
                           <img
                             src={rawHref}
                             alt={item.title}
                             loading="lazy"
+                            onError={() =>
+                              setFailedThumbIds((prev) => ({ ...prev, [item.id]: true }))
+                            }
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                           />
                         </div>
                       ) : (
-                        <div className="flex aspect-[4/3] w-full flex-col justify-between bg-[#121214]/80 p-3">
-                          <FileText className="size-4 text-[#8e8e98]" aria-hidden="true" />
-                          <p className="line-clamp-4 text-[12px] leading-snug text-[#a1a1aa]">
+                        <div className="flex aspect-[4/3] w-full flex-col justify-between bg-black/50 p-3">
+                          <FileText className="size-4 text-[#71767b]" aria-hidden="true" />
+                          <p className="line-clamp-4 text-[12px] leading-snug text-[#71767b]">
                             {item.previewText || item.fileName}
                           </p>
                         </div>
                       )}
 
-                      <div className="flex items-start justify-between gap-1.5 border-t border-white/[0.08] px-2.5 py-2">
+                      <div className="flex items-start justify-between gap-1.5 border-t border-[#2f3336] px-2.5 py-2">
                         <div className="min-w-0">
-                          <h3 className="truncate text-[12.5px] font-semibold text-white">
+                          <h3 className="truncate text-[13px] font-bold text-[#e7e9ea]">
                             {item.title}
                           </h3>
-                          <p className="mt-0.5 truncate text-[11px] text-[#8e8e98] tabular-nums">
+                          <p className="mt-0.5 truncate text-[11px] text-[#71767b] tabular-nums">
                             {item.sizeLabel} · {formatDateShort(item.createdAt)}
                           </p>
                         </div>
                         <ExternalLink
-                          className="mt-0.5 size-3 shrink-0 text-[#8e8e98] opacity-60 transition-opacity group-hover:opacity-100"
+                          className="mt-0.5 size-3 shrink-0 text-[#71767b] transition-colors group-hover:text-[#e7e9ea]"
                           aria-hidden="true"
                         />
                       </div>

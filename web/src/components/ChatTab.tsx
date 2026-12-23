@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
+  ArrowLeft,
   ArrowUp,
-  ChevronLeft,
   Lock,
   MessageCircle,
   Search,
@@ -59,7 +59,7 @@ export function ChatTab({
   const [openingNewChat, setOpeningNewChat] = useState(false)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
-  const [inspectCiphertext, setInspectCiphertext] = useState(false)
+  const [showPrivacyNote, setShowPrivacyNote] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [openedHandles, setOpenedHandles] = useState<Set<string>>(() => new Set())
   const scrollEndRef = useRef<HTMLDivElement>(null)
@@ -109,6 +109,7 @@ export function ChatTab({
       return next
     })
     setError(null)
+    setShowPrivacyNote(false)
   }, [selectedPeerHandle])
 
   useEffect(() => {
@@ -131,6 +132,10 @@ export function ChatTab({
     event.preventDefault()
     const text = draft.trim()
     if (!text) return
+    if (!isSubscribed) {
+      onNeedSubscribe()
+      return
+    }
     setError(null)
     setSending(true)
     try {
@@ -159,17 +164,17 @@ export function ChatTab({
   const renderInbox = () => (
     <section
       aria-label="Messages inbox"
-      className="flex h-full min-h-0 flex-col bg-[var(--surface-app)]"
+      className="flex h-full min-h-0 flex-col bg-black"
     >
-      {/* Headerless native search + quick new chat bar at y=0 */}
+      {/* Top search + new chat bar */}
       <div
-        className="shrink-0 border-b border-white/10 px-3.5 pb-2"
+        className="shrink-0 border-b border-[#2f3336] bg-black px-3.5 pb-2.5"
         style={{ paddingTop: 'max(0.625rem, env(safe-area-inset-top, 0px))' }}
       >
         <div className="flex items-center gap-2">
           <div className="relative flex min-w-0 flex-1 items-center">
             <Search
-              className="pointer-events-none absolute left-3 size-4 text-[#8e8e98]"
+              className="pointer-events-none absolute left-3.5 size-4 text-[#71767b]"
               aria-hidden="true"
             />
             <label htmlFor={searchInputId} className="visually-hidden">
@@ -180,16 +185,16 @@ export function ChatTab({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search chats"
+              placeholder="Search messages"
               autoComplete="off"
-              className="min-h-[36px] w-full rounded-full bg-[#121214] pr-8 pl-9 text-[14px] text-white placeholder:text-[#8e8e98] focus:outline-none"
+              className="min-h-[38px] w-full rounded-full border border-[#2f3336] bg-[#16181c] pr-8 pl-9 text-[14px] text-[#e7e9ea] placeholder:text-[#71767b] focus:border-[#1d9bf0] focus:outline-none"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Clear search"
-                className="absolute right-2 inline-flex size-6 items-center justify-center rounded-full text-[#8e8e98] hover:text-white"
+                className="absolute right-2 inline-flex size-6 items-center justify-center rounded-full text-[#71767b] hover:text-[#e7e9ea]"
               >
                 <X className="size-3.5" aria-hidden="true" />
               </button>
@@ -200,11 +205,11 @@ export function ChatTab({
             type="button"
             onClick={() => setNewChatOpen((prev) => !prev)}
             aria-expanded={newChatOpen}
-            aria-label="New encrypted chat"
+            aria-label="New message"
             className={`inline-flex size-9 shrink-0 items-center justify-center rounded-full border transition-colors ${
               newChatOpen
-                ? 'border-white/30 bg-white text-black'
-                : 'border-white/12 bg-[#121214] text-white hover:border-white/25'
+                ? 'border-[#eff3f4] bg-[#eff3f4] text-black'
+                : 'border-[#2f3336] bg-[#16181c] text-[#e7e9ea] hover:border-[#71767b]'
             }`}
           >
             <SquarePen className="size-4" aria-hidden="true" />
@@ -217,57 +222,55 @@ export function ChatTab({
               e.preventDefault()
               void handleStartDirectChat(newHandleInput)
             }}
-            className="mt-2 flex flex-col gap-2 rounded-2xl border border-white/10 bg-[#0b0b0c] p-2.5"
+            className="mt-2.5 flex items-center gap-2 rounded-2xl border border-[#2f3336] bg-[#16181c] p-2"
           >
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={newHandleInput}
-                onChange={(e) => setNewHandleInput(e.target.value)}
-                placeholder="Message @handle"
-                autoComplete="off"
-                className="min-h-[34px] min-w-0 flex-1 rounded-full border border-white/10 bg-black px-3 text-[13px] text-white placeholder:text-[#8e8e98] focus:border-white/30 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={openingNewChat || !newHandleInput.trim()}
-                className="inline-flex min-h-[34px] shrink-0 items-center rounded-full bg-white px-3 text-[12px] font-semibold text-black disabled:opacity-35"
-              >
-                Open
-              </button>
-            </div>
+            <input
+              type="text"
+              value={newHandleInput}
+              onChange={(e) => setNewHandleInput(e.target.value)}
+              placeholder="Message @handle"
+              autoComplete="off"
+              className="min-h-[36px] min-w-0 flex-1 rounded-full border border-[#2f3336] bg-black px-3.5 text-[13.5px] text-[#e7e9ea] placeholder:text-[#71767b] focus:border-[#1d9bf0] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={openingNewChat || !newHandleInput.trim()}
+              className="inline-flex min-h-[36px] shrink-0 items-center rounded-full bg-[#eff3f4] px-3.5 text-[13px] font-bold text-black disabled:opacity-35"
+            >
+              Open
+            </button>
           </form>
         )}
       </div>
 
-      {/* Edge-to-edge Telegram/iMessage conversation list */}
-      <div className="forever-scroller min-h-0 flex-1 overflow-y-auto pb-24 @[44rem]:pb-4">
+      {/* Edge-to-edge conversation list */}
+      <div className="forever-scroller min-h-0 flex-1 overflow-y-auto">
         {loading && orderedConversations.length === 0 ? (
-          <div className="divide-y divide-white/[0.08]">
+          <div className="divide-y divide-[#2f3336]">
             {[0, 1, 2].map((i) => (
-              <div key={i} className="flex items-center gap-3 px-3.5 py-2.5">
-                <div className="size-11 shrink-0 animate-pulse rounded-full bg-[#121214]" />
+              <div key={i} className="flex items-center gap-3 px-4 py-3">
+                <div className="size-11 shrink-0 animate-pulse rounded-full bg-[#16181c]" />
                 <div className="flex-1 space-y-2">
-                  <div className="h-3.5 w-32 animate-pulse rounded bg-[#121214]" />
-                  <div className="h-3 w-48 animate-pulse rounded bg-[#121214]" />
+                  <div className="h-3.5 w-32 animate-pulse rounded bg-[#16181c]" />
+                  <div className="h-3 w-48 animate-pulse rounded bg-[#16181c]" />
                 </div>
               </div>
             ))}
           </div>
         ) : filteredConversations.length === 0 ? (
-          <div className="flex flex-col items-center px-6 py-12 text-center">
-            <MessageCircle className="size-7 text-[#8e8e98] opacity-70" aria-hidden="true" />
-            <p className="mt-2.5 text-[14px] font-semibold">
-              {searchQuery ? 'No matching chats' : 'No conversations yet'}
+          <div className="flex flex-col items-center px-6 py-16 text-center">
+            <MessageCircle className="size-8 text-[#71767b]" aria-hidden="true" />
+            <p className="mt-3 text-[15px] font-bold text-[#e7e9ea]">
+              {searchQuery ? 'No matching chats' : 'No messages yet'}
             </p>
             {!searchQuery && (
-              <p className="mt-1 text-[12.5px] text-[#8e8e98]">
-                Start an end-to-end encrypted chat with any registered @handle.
+              <p className="mt-1 text-[13.5px] text-[#71767b]">
+                Start a private chat with any @handle.
               </p>
             )}
           </div>
         ) : (
-          <ul role="list" className="w-full">
+          <ul role="list" className="w-full divide-y divide-[#2f3336]">
             {filteredConversations.map((conv) => {
               const handleKey = conv.peer.handle.toLowerCase()
               const lastMsg = conv.messages[conv.messages.length - 1]
@@ -277,23 +280,19 @@ export function ChatTab({
                 : decryptedLast?.plaintext
                   ? decryptedLast.plaintext
                   : decryptedLast?.decryptFailed
-                    ? 'Encrypted message'
-                    : 'Decrypting on device...'
+                    ? 'Private message'
+                    : 'Loading message...'
               const isSelected = activeConversation?.peer.handle.toLowerCase() === handleKey
-              const hasUnread = conv.messages.length > 0 && !openedHandles.has(handleKey) && !isSelected
+              const hasUnread =
+                conv.messages.length > 0 && !openedHandles.has(handleKey) && !isSelected
 
               return (
-                <li
-                  key={conv.peer.handle}
-                  className="relative after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-[68px] after:h-px after:bg-white/[0.08] last:after:hidden"
-                >
+                <li key={conv.peer.handle}>
                   <button
                     type="button"
                     onClick={() => onSelectPeer(conv.peer.handle)}
-                    className={`flex min-h-[64px] w-full items-center gap-3 px-3.5 py-2 text-left transition-colors ${
-                      isSelected
-                        ? 'bg-[#121214]'
-                        : 'hover:bg-white/[0.03] active:bg-[#121214]'
+                    className={`flex min-h-[68px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors ${
+                      isSelected ? 'bg-[#16181c]' : 'bg-black hover:bg-[#16181c]/70'
                     }`}
                   >
                     <div className="relative shrink-0">
@@ -305,18 +304,18 @@ export function ChatTab({
                       {conv.peer.online && (
                         <span
                           aria-hidden="true"
-                          className="absolute right-0 bottom-0 size-2.5 rounded-full bg-emerald-500 ring-2 ring-black"
+                          className="absolute right-0 bottom-0 size-2.5 rounded-full bg-[#00ba7c] ring-2 ring-black"
                         />
                       )}
                     </div>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline justify-between gap-2">
-                        <p className="truncate text-[14.5px] font-semibold tracking-tight text-white">
+                        <p className="truncate text-[15px] font-bold tracking-tight text-[#e7e9ea]">
                           {conv.peer.displayName}
                         </p>
                         {lastMsg && (
-                          <span className="shrink-0 text-[11.5px] text-[#8e8e98] tabular-nums">
+                          <span className="shrink-0 text-[12px] text-[#71767b] tabular-nums">
                             {formatMessageTime(lastMsg.sentAt)}
                           </span>
                         )}
@@ -324,8 +323,8 @@ export function ChatTab({
 
                       <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
                         <p
-                          className={`min-w-0 flex-1 truncate text-[13.5px] leading-snug ${
-                            hasUnread ? 'font-medium text-white' : 'text-[#8e8e98]'
+                          className={`min-w-0 flex-1 truncate text-[14px] leading-snug ${
+                            hasUnread ? 'font-semibold text-[#e7e9ea]' : 'text-[#71767b]'
                           }`}
                         >
                           {preview}
@@ -333,7 +332,7 @@ export function ChatTab({
                         {hasUnread && (
                           <span
                             aria-label="Unread messages"
-                            className="size-2 shrink-0 rounded-full bg-[#2997ff]"
+                            className="size-2 shrink-0 rounded-full bg-[#1d9bf0]"
                           />
                         )}
                       </div>
@@ -354,52 +353,53 @@ export function ChatTab({
       data-chat-fullscreen={mobileFullScreen ? 'true' : undefined}
       className={
         mobileFullScreen
-          ? 'absolute inset-0 z-40 flex flex-col bg-[var(--surface-app)] @[44rem]:static @[44rem]:z-auto @[44rem]:min-h-0 @[44rem]:flex-1'
-          : 'flex min-h-0 flex-1 flex-col bg-[var(--surface-app)]'
+          ? 'absolute inset-0 z-40 flex flex-col bg-black @[44rem]:static @[44rem]:z-auto @[44rem]:min-h-0 @[44rem]:flex-1'
+          : 'flex min-h-0 flex-1 flex-col bg-black'
       }
     >
-      {/* Crisp 56px Telegram / iMessage frosted top bar */}
+      {/* Top conversation header */}
       <div
-        className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-app)]/92 backdrop-blur-xl"
+        className="shrink-0 border-b border-[#2f3336] bg-black"
         style={{ paddingTop: mobileFullScreen ? 'env(safe-area-inset-top, 0px)' : undefined }}
       >
-        <div className="flex h-14 items-center justify-between gap-2 px-2 @[44rem]:px-4">
+        <div className="flex h-[54px] items-center justify-between gap-2 px-2 @[44rem]:px-4">
           <div className="flex min-w-0 items-center gap-1.5 @[44rem]:gap-2.5">
             <button
               type="button"
               onClick={() => onSelectPeer(null)}
               aria-label="Back to messages inbox"
-              className="inline-flex min-h-[44px] min-w-[40px] shrink-0 items-center justify-center rounded-full text-[var(--accent)] transition-colors hover:bg-[var(--surface-elevated)] @[44rem]:hidden"
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-[#e7e9ea] transition-colors hover:bg-[#16181c] @[44rem]:hidden"
             >
-              <ChevronLeft className="size-6 stroke-[2.2]" aria-hidden="true" />
+              <ArrowLeft className="size-5" aria-hidden="true" />
             </button>
 
             <button
               type="button"
               onClick={() => onOpenProfile(conv.peer.handle)}
               aria-label={`View profile for ${conv.peer.displayName}`}
-              className="flex min-w-0 items-center gap-2 rounded-full pr-2 text-left transition-opacity hover:opacity-85"
+              className="flex min-w-0 items-center gap-2.5 rounded-full pr-2 text-left transition-opacity hover:opacity-85"
             >
               <div className="relative shrink-0">
                 <UserAvatar
                   src={conv.peer.avatarUrl}
                   name={conv.peer.displayName}
-                  size="md"
+                  size="sm"
+                  className="size-9 text-[13px]"
                 />
                 {conv.peer.online && (
                   <span
                     aria-hidden="true"
-                    className="absolute right-0 bottom-0 size-2.5 rounded-full bg-emerald-500 ring-2 ring-black"
+                    className="absolute right-0 bottom-0 size-2.5 rounded-full bg-[#00ba7c] ring-2 ring-black"
                   />
                 )}
               </div>
 
               <div className="min-w-0">
-                <h2 className="truncate text-[15px] leading-tight font-semibold tracking-tight text-white">
+                <h2 className="truncate text-[15px] leading-tight font-bold tracking-tight text-[#e7e9ea]">
                   {conv.peer.displayName}
                 </h2>
-                <p className="truncate text-[11px] leading-tight text-[#8e8e98]">
-                  {conv.peer.online ? 'online · encrypted' : 'encrypted'}
+                <p className="truncate text-[12px] leading-tight text-[#71767b]">
+                  {conv.peer.online ? 'Online · Private chat' : 'Private chat'}
                 </p>
               </div>
             </button>
@@ -407,19 +407,17 @@ export function ChatTab({
 
           <button
             type="button"
-            aria-pressed={inspectCiphertext}
-            aria-label={
-              inspectCiphertext ? 'Hide encrypted payload verification' : 'Verify end-to-end encryption'
-            }
-            title="Verify end-to-end encryption"
-            onClick={() => setInspectCiphertext((prev) => !prev)}
-            className={`inline-flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center rounded-full transition-colors ${
-              inspectCiphertext
-                ? 'bg-[#0071e3]/14 text-[#0071e3] dark:bg-[#2997ff]/18 dark:text-[#2997ff]'
-                : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]'
+            aria-pressed={showPrivacyNote}
+            aria-label="Private chat details"
+            title="Private chat details"
+            onClick={() => setShowPrivacyNote((prev) => !prev)}
+            className={`inline-flex size-10 shrink-0 items-center justify-center rounded-full transition-colors ${
+              showPrivacyNote
+                ? 'bg-[#1d9bf0]/15 text-[#1d9bf0]'
+                : 'text-[#71767b] hover:bg-[#16181c] hover:text-[#e7e9ea]'
             }`}
           >
-            {inspectCiphertext ? (
+            {showPrivacyNote ? (
               <ShieldCheck className="size-[18px]" aria-hidden="true" />
             ) : (
               <Lock className="size-[17px]" aria-hidden="true" />
@@ -428,12 +426,20 @@ export function ChatTab({
         </div>
       </div>
 
-      {/* Edge-to-edge full-height message canvas */}
-      <div className="forever-scroller flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-3.5 py-3">
-        <div className="mx-auto mb-2 inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-elevated)]/85 px-3 py-1 text-[11px] text-[var(--ink-secondary)]">
-          <Lock className="size-3 shrink-0 text-[var(--success)]" aria-hidden="true" />
-          <span>End-to-end encrypted on this device</span>
+      {/* Messages canvas */}
+      <div className="forever-scroller flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto bg-black px-3.5 py-3">
+        <div className="mx-auto mb-2 inline-flex items-center gap-1.5 rounded-full border border-[#2f3336] bg-[#16181c] px-3 py-1 text-[11.5px] text-[#71767b]">
+          <Lock className="size-3 shrink-0 text-[#00ba7c]" aria-hidden="true" />
+          <span>End-to-end encrypted on your device</span>
         </div>
+
+        {showPrivacyNote && (
+          <div className="mb-2 rounded-2xl border border-[#2f3336] bg-[#16181c] px-3.5 py-2.5 text-[12.5px] leading-snug text-[#71767b]">
+            Messages in this chat are locked on your device before sending. Only you and{' '}
+            <strong className="font-semibold text-[#e7e9ea]">{conv.peer.displayName}</strong> can
+            read them.
+          </div>
+        )}
 
         {conv.messages.map((msg, idx) => {
           const isMine = msg.senderHandle.toLowerCase() === session.handle.toLowerCase()
@@ -444,8 +450,8 @@ export function ChatTab({
           const bodyText = decoded?.plaintext
             ? decoded.plaintext
             : decoded?.decryptFailed
-              ? 'Locked with a different device key.'
-              : 'Unlocking message...'
+              ? 'Encrypted on another device.'
+              : 'Loading message...'
 
           return (
             <div
@@ -455,42 +461,23 @@ export function ChatTab({
               }`}
             >
               <div
-                className={`max-w-[80%] rounded-[20px] px-3.5 py-2 text-[15px] leading-[1.35] ${
+                className={`max-w-[82%] rounded-[20px] px-3.5 py-2 text-[15px] leading-[1.35] ${
                   isMine
-                    ? 'rounded-br-[5px] bg-[#0071e3] text-white'
-                    : 'rounded-bl-[5px] bg-[var(--surface-elevated)] text-[var(--ink-primary)]'
+                    ? 'rounded-br-[5px] bg-[#1d9bf0] text-white'
+                    : 'rounded-bl-[5px] bg-[#16181c] text-[#e7e9ea]'
                 }`}
               >
                 <div className="flex flex-wrap items-end gap-x-2.5">
                   <p className="min-w-0 whitespace-pre-wrap break-words">{bodyText}</p>
                   <span
-                    className={`ml-auto shrink-0 text-[10px] leading-none tabular-nums ${
-                      isMine ? 'text-white/75' : 'text-[var(--ink-secondary)]'
+                    className={`ml-auto shrink-0 text-[10.5px] leading-none tabular-nums ${
+                      isMine ? 'text-white/75' : 'text-[#71767b]'
                     }`}
                   >
                     {formatMessageTime(msg.sentAt)}
                   </span>
                 </div>
               </div>
-
-              {inspectCiphertext && (
-                <div className="mt-1 w-full max-w-[88%] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-2.5 text-[11px]">
-                  <p className="flex items-center gap-1 font-medium text-[var(--success)]">
-                    <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />
-                    <span>Stored on server as ciphertext only</span>
-                  </p>
-                  <div className="mt-1 flex flex-col gap-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
-                    <p className="break-all">
-                      <strong className="text-[var(--ink-primary)]">ct:</strong>{' '}
-                      <code>{msg.envelope.c.slice(0, 52)}...</code>
-                    </p>
-                    <p className="break-all">
-                      <strong className="text-[var(--ink-primary)]">iv:</strong>{' '}
-                      <code>{msg.envelope.i}</code> · {msg.envelope.r.length} keys
-                    </p>
-                  </div>
-                </div>
-              )}
             </div>
           )
         })}
@@ -500,22 +487,13 @@ export function ChatTab({
       {/* Pinned native bottom composer bar */}
       <form
         onSubmit={(e) => void handleSubmit(e, conv.peer)}
-        className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-app)]/95 px-3 py-2.5 backdrop-blur-xl"
+        className="shrink-0 border-t border-[#2f3336] bg-black px-3 py-2.5"
         style={{ paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom, 0px))' }}
       >
         {error && (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-rose-500/10 px-3 py-1.5 text-[12px] font-medium text-[var(--danger)]">
-            <span role="alert">{error}</span>
-            {!isSubscribed && (
-              <button
-                type="button"
-                onClick={onNeedSubscribe}
-                className="shrink-0 rounded-full bg-[var(--ink-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-inverse)]"
-              >
-                Subscribe
-              </button>
-            )}
-          </div>
+          <p role="alert" className="mb-2 text-[12.5px] font-medium text-[#f4212e]">
+            {error}
+          </p>
         )}
 
         <div className="flex items-center gap-2">
@@ -527,15 +505,15 @@ export function ChatTab({
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Message"
+            placeholder="Start a message"
             autoComplete="off"
-            className="min-h-[40px] min-w-0 flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 text-[15px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--border-strong)] focus:outline-none"
+            className="min-h-[40px] min-w-0 flex-1 rounded-full border border-[#2f3336] bg-[#16181c] px-4 text-[15px] text-[#e7e9ea] placeholder:text-[#71767b] focus:border-[#1d9bf0] focus:outline-none"
           />
           <button
             type="submit"
             disabled={sending || draft.trim().length === 0}
-            aria-label="Send encrypted message"
-            className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[#0071e3] text-white transition-opacity hover:opacity-90 disabled:opacity-35"
+            aria-label="Send message"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[#1d9bf0] text-white transition-opacity hover:opacity-90 disabled:opacity-35"
           >
             <ArrowUp className="size-5 stroke-[2.4]" aria-hidden="true" />
           </button>
@@ -545,7 +523,7 @@ export function ChatTab({
   )
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col @[44rem]:flex-row @[44rem]:divide-x @[44rem]:divide-[var(--border-subtle)] @[44rem]:pb-[84px]">
+    <div className="flex h-full min-h-0 w-full flex-col bg-black @[44rem]:flex-row @[44rem]:divide-x @[44rem]:divide-[#2f3336]">
       <div
         className={`${
           activeConversation ? 'hidden @[44rem]:flex' : 'flex'
@@ -562,7 +540,7 @@ export function ChatTab({
         </div>
       ) : (
         <div className="hidden min-h-0 flex-1 items-center justify-center @[44rem]:flex">
-          <p className="text-[14px] text-[var(--ink-secondary)]">Select a conversation</p>
+          <p className="text-[14px] text-[#71767b]">Select a conversation</p>
         </div>
       )}
     </div>

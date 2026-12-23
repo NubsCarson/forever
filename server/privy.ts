@@ -150,7 +150,7 @@ export async function verifyPrivyJwt(
     payload.aud === appId ||
     (Array.isArray(payload.aud) && payload.aud.includes(appId));
   if (!audMatch) {
-    return { ok: false, error: "Privy JWT audience does not match PRIVY_APP_ID" };
+    return { ok: false, error: "Privy JWT audience does not match this app" };
   }
 
   const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";

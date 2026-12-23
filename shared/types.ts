@@ -10,6 +10,7 @@ export interface AuthConfigResponse {
   privyEnabled: boolean;
   privyAppId: string | null;
   billingEnabled: boolean;
+  localBillingEnabled: boolean;
   broadcastEnabled: boolean;
 }
 
@@ -211,6 +212,8 @@ export interface AccountAdvancedResponse {
 
 export type FeedTag = "Community" | "Music" | "Video" | "Photo" | "Note";
 
+export type FeedMediaKind = "text" | "photo" | "video" | "note" | "audio" | "file";
+
 export interface FeedComment {
   id: string;
   postId: string;
@@ -236,7 +239,11 @@ export interface FeedPost {
   authorName: string;
   avatarHue: number;
   avatarUrl?: string;
+  subject?: string;
   body: string;
+  mediaKind?: FeedMediaKind;
+  imageUrl?: string;
+  sourceLabel?: string;
   mediaUrl?: string;
   mediaMime?: string;
   videoUrl?: string;

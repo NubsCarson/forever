@@ -456,8 +456,7 @@ export class GaslessSponsorRelayer {
       return {
         ok: false,
         statusCode: 503,
-        error:
-          "On-chain broadcast is not configured. Set SOLANA_RPC_URL (or FOREVER_DRY_RUN=true for local dry-run).",
+        error: "On-chain publishing is not configured on this server yet.",
       };
     }
 

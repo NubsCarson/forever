@@ -16,8 +16,18 @@ import { stripDashes } from "./storage.js";
  */
 
 const DEFAULT_GATEWAY_URL = "https://gateway.iqlabs.dev";
+const DEFAULT_GLOBAL_FEED_TABLE_ID = "3p1BeC2h2YeR51n4yGp4shv21P6QQ6q6phev2JDN54gA";
 const DEFAULT_SOLTUBE_TABLE_ID = "DUBycn9gVgKcptCKSWmVAUjBRuaVW9T5h8ja6ZsAouXz";
 const DEFAULT_BLOCKCHAN_TABLE_ID = "H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4";
+
+export const BLOCKCHAN_BOARDS: readonly { label: string; tableId: string }[] = [
+  { label: "/iq/", tableId: "JAiqEaJ9Af5hB7QCgBLkr5LkuYwxJubiEdccYJcNSAYp" },
+  { label: "/g/", tableId: "AiUC7hqdjGt4UJDwz7BYnrrPM2xgpEGr5b9sNngLSVsk" },
+  { label: "/biz/", tableId: "FFdPdkah2G3irzrdQGhmL6up2naffGhZLdHoujPEiobL" },
+  { label: "/a/", tableId: "AT8jAPwuQQqThvsxyqw7HRuCPR2LDY62rth6LNNsWdtm" },
+  { label: "/po/", tableId: "FbDqMFc4w4ggRL5oqNBQbZWX8Hi72kxWHhpRJQQfuN3f" },
+  { label: "/tranches/", tableId: "5KHWatsUBJDDvQ6ANCyGsEbEB3L4TtyKfg6oZUEpoyQ4" },
+];
 
 export function getGatewayBaseUrl(): string {
   const configured = process.env.IQ_GATEWAY_URL;
@@ -25,6 +35,13 @@ export function getGatewayBaseUrl(): string {
     return configured.trim().replace(/\/+$/, "");
   }
   return DEFAULT_GATEWAY_URL;
+}
+
+export function getGlobalFeedTableId(): string {
+  const configured = process.env.IQ_GLOBAL_FEED_TABLE_ID;
+  return configured && configured.trim().length > 0
+    ? configured.trim()
+    : DEFAULT_GLOBAL_FEED_TABLE_ID;
 }
 
 export function getSolTubeTableId(): string {
@@ -37,9 +54,27 @@ export function getBlockchanTableId(): string {
   return configured && configured.trim().length > 0 ? configured.trim() : DEFAULT_BLOCKCHAN_TABLE_ID;
 }
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
-const OFFLINE_CACHE_TTL_MS = 15 * 1000;
+export const CACHE_TTL_MS = 5 * 60 * 1000;
+export const OFFLINE_CACHE_TTL_MS = 15 * 1000;
+export const GATEWAY_FETCH_TIMEOUT_MS = 12_000;
 const SAFE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{3,128}$/;
+const SAFE_IMAGE_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{32,128}$/;
+
+export async function fetchGatewayTableRows(
+  gatewayBase: string,
+  tableId: string,
+  limit: number,
+): Promise<Record<string, unknown>[] | null> {
+  const url = `${gatewayBase}/table/${encodeURIComponent(tableId)}/rows?limit=${limit}`;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(GATEWAY_FETCH_TIMEOUT_MS) });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { rows?: unknown } | null;
+    return Array.isArray(data?.rows) ? (data.rows as Record<string, unknown>[]) : [];
+  } catch {
+    return null;
+  }
+}
 
 function escapeXml(value: string): string {
   return value
@@ -87,7 +122,7 @@ function isLowQualityTestTitle(rawTitle: string): boolean {
   return /\b(shit|fixtheaudio|testupload|asdf)\b/i.test(rawTitle) || /shit$/i.test(rawTitle);
 }
 
-function hueFromSig(sig: string): number {
+export function hueFromSig(sig: string): number {
   let acc = 0;
   for (let i = 0; i < sig.length; i += 1) {
     acc = (acc * 31 + sig.charCodeAt(i)) % 360;
@@ -141,6 +176,7 @@ export class WatchService {
   private readonly explicitVideoDir?: string | null;
   private cachedVideos: WatchVideo[] | null = null;
   private cachedSource: "live-gateway" | "offline" = "offline";
+  private cachedGatewayBase = "";
   private lastFetchedAt = 0;
   private gatewayReachable = false;
 
@@ -360,14 +396,83 @@ export class WatchService {
     res.end(method === "HEAD" ? undefined : buf);
   }
 
+  public async serveImage(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    rawSig: string,
+  ): Promise<void> {
+    const sig = rawSig.trim().replace(/\.(png|webp|jpe?g|gif)$/i, "");
+    if (!SAFE_IMAGE_SIG_RE.test(sig)) {
+      res.statusCode = 400;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ error: "Invalid image signature" }));
+      return;
+    }
+
+    const method = (req.method || "GET").toUpperCase();
+    const upstreamUrl = `${getGatewayBaseUrl()}/img/${encodeURIComponent(sig)}.png`;
+
+    try {
+      const upstreamRes = await fetch(upstreamUrl, {
+        method: method === "HEAD" ? "HEAD" : "GET",
+        signal: AbortSignal.timeout(GATEWAY_FETCH_TIMEOUT_MS),
+      });
+
+      if (!upstreamRes.ok) {
+        res.statusCode = upstreamRes.status === 404 || upstreamRes.status === 400 ? 404 : 502;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ error: "Image unavailable" }));
+        return;
+      }
+
+      const contentType = upstreamRes.headers.get("content-type") || "";
+      if (!contentType.toLowerCase().startsWith("image/")) {
+        res.statusCode = 502;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ error: "Upstream response is not an image" }));
+        return;
+      }
+
+      res.statusCode = 200;
+      res.setHeader("Content-Type", contentType);
+      const contentLen = upstreamRes.headers.get("content-length");
+      if (contentLen) res.setHeader("Content-Length", contentLen);
+      res.setHeader("Cache-Control", "public, max-age=86400, immutable");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+
+      if (method === "HEAD" || !upstreamRes.body) {
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(
+        upstreamRes.body as unknown as import("node:stream/web").ReadableStream,
+      );
+      nodeStream.on("error", () => {
+        if (!res.writableEnded) res.end();
+      });
+      nodeStream.pipe(res);
+    } catch {
+      res.statusCode = 502;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ error: "Upstream media gateway unreachable" }));
+    }
+  }
+
   public async getWatchCatalog(forceRefresh = false): Promise<{
     videos: WatchVideo[];
     source: "live-gateway" | "offline";
     updatedAt: string;
   }> {
     const now = Date.now();
+    const gatewayBase = getGatewayBaseUrl();
     const ttlMs = this.cachedSource === "offline" ? OFFLINE_CACHE_TTL_MS : CACHE_TTL_MS;
-    if (!forceRefresh && this.cachedVideos && now - this.lastFetchedAt < ttlMs) {
+    if (
+      !forceRefresh &&
+      this.cachedVideos &&
+      this.cachedGatewayBase === gatewayBase &&
+      now - this.lastFetchedAt < ttlMs
+    ) {
       return {
         videos: this.cachedVideos,
         source: this.cachedSource,
@@ -376,26 +481,15 @@ export class WatchService {
     }
 
     try {
-      const gatewayBase = getGatewayBaseUrl();
-      const soltubeUrl = `${gatewayBase}/table/${encodeURIComponent(getSolTubeTableId())}/rows?limit=50`;
-      const blockchanUrl = `${gatewayBase}/table/${encodeURIComponent(getBlockchanTableId())}/rows?limit=100`;
       const mediaBase = `${gatewayBase}/media`;
-
-      const [soltubeRes, blockchanRes] = await Promise.all([
-        fetch(soltubeUrl, { signal: AbortSignal.timeout(6500) })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
-        fetch(blockchanUrl, { signal: AbortSignal.timeout(6500) })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
+      const [soltubeRowsRaw, blockchanRowsRaw] = await Promise.all([
+        fetchGatewayTableRows(gatewayBase, getSolTubeTableId(), 50),
+        fetchGatewayTableRows(gatewayBase, getBlockchanTableId(), 100),
       ]);
 
       const bySig = new Map<string, WatchVideo>();
       const seenTitleKeys = new Set<string>();
-
-      const soltubeRows = Array.isArray((soltubeRes as { rows?: unknown[] } | null)?.rows)
-        ? ((soltubeRes as { rows: Record<string, unknown>[] }).rows)
-        : [];
+      const soltubeRows = soltubeRowsRaw ?? [];
 
       for (const row of soltubeRows) {
         const src = typeof row.src === "string" ? row.src : "";
@@ -458,9 +552,7 @@ export class WatchService {
         });
       }
 
-      const blockchanRows = Array.isArray((blockchanRes as { rows?: unknown[] } | null)?.rows)
-        ? ((blockchanRes as { rows: Record<string, unknown>[] }).rows)
-        : [];
+      const blockchanRows = blockchanRowsRaw ?? [];
 
       for (const row of blockchanRows) {
         // Supports both gateway.iqlabs.dev (`data` + `signature`) and legacy (`body` + `__txSignature`)
@@ -548,10 +640,11 @@ export class WatchService {
         });
       }
 
-      if (soltubeRes !== null || blockchanRes !== null) {
+      if (soltubeRowsRaw !== null || blockchanRowsRaw !== null) {
         const list = Array.from(bySig.values());
         this.cachedVideos = list;
         this.cachedSource = "live-gateway";
+        this.cachedGatewayBase = gatewayBase;
         this.lastFetchedAt = now;
         this.gatewayReachable = true;
         return {
@@ -566,6 +659,7 @@ export class WatchService {
 
     this.cachedVideos = [];
     this.cachedSource = "offline";
+    this.cachedGatewayBase = gatewayBase;
     this.lastFetchedAt = now;
     this.gatewayReachable = false;
     return {

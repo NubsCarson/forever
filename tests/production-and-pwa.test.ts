@@ -122,7 +122,8 @@ describe("Production Security, Env Loader, Rate Limiting & Stripe Webhooks", () 
         });
         assert.equal(res.status, 501);
         const body = (await res.json()) as { error: string };
-        assert.match(body.error, /STRIPE_WEBHOOK_SECRET/i);
+        assert.match(body.error, /Webhook verification is not configured/i);
+        assert.equal(body.error.includes("STRIPE_WEBHOOK_SECRET"), false);
       }
     } finally {
       app.server.close();

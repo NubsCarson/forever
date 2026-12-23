@@ -703,7 +703,7 @@ export class BillingEngine {
       return {
         ok: false,
         statusCode: 503,
-        error: "Billing not configured. Set STRIPE_SECRET_KEY to enable Stripe Checkout.",
+        error: "Subscriptions are not enabled on this server yet.",
       };
     }
 

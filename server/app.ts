@@ -341,7 +341,7 @@ export function createApp(options?: CreateAppOptions) {
     const webhookSecret = resolveStripeWebhookSecret();
     if (!webhookSecret) {
       sendJson(res, 501, {
-        error: "Stripe webhook verification is not configured (STRIPE_WEBHOOK_SECRET is missing)",
+        error: "Webhook verification is not configured on this server yet.",
       });
       return;
     }
@@ -424,10 +424,11 @@ export function createApp(options?: CreateAppOptions) {
           mainnetBroadcast: relayer.isBroadcastConfigured(),
           privyEnabled: auth.isPrivyEnabled(),
           billingEnabled: resolveStripeSecretKey().length > 0,
+          localBillingEnabled: isLocalTestBillingAllowed(),
           port,
           stewardMode: steward.getMode(),
           stripeWebhookConfigured: resolveStripeWebhookSecret().length > 0,
-          gatewayConnected: watch.isGatewayReachable(),
+          gatewayConnected: watch.isGatewayReachable() || feed.isGatewayReachable(),
           time: new Date().toISOString(),
         });
         return;
@@ -439,6 +440,7 @@ export function createApp(options?: CreateAppOptions) {
           privyEnabled: auth.isPrivyEnabled(),
           privyAppId: auth.getPrivyAppId(),
           billingEnabled: resolveStripeSecretKey().length > 0,
+          localBillingEnabled: isLocalTestBillingAllowed(),
           broadcastEnabled: relayer.isBroadcastConfigured(),
         });
         return;
@@ -644,7 +646,7 @@ export function createApp(options?: CreateAppOptions) {
         }
         if (!isLocalTestBillingAllowed()) {
           sendJson(res, 503, {
-            error: "Billing not configured. Use Stripe Checkout (/api/billing/checkout).",
+            error: "Subscriptions are not enabled on this server yet.",
           });
           return;
         }
@@ -687,7 +689,12 @@ export function createApp(options?: CreateAppOptions) {
       // Live Feed
       if (pathname === "/api/feed" && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
-        sendJson(res, 200, await feed.getFeed(user));
+        const filter = url.searchParams.get("filter") === "media" ? "media" : "all";
+        const rawLimit = url.searchParams.get("limit");
+        const parsedLimit = rawLimit ? parsePositiveInt(rawLimit, 0) : 0;
+        const limit = parsedLimit > 0 ? Math.min(parsedLimit, 250) : undefined;
+        const forceRefresh = url.searchParams.get("refresh") === "1";
+        sendJson(res, 200, await feed.getFeed(user, { filter, limit, forceRefresh }));
         return;
       }
 
@@ -968,6 +975,12 @@ export function createApp(options?: CreateAppOptions) {
       const watchPosterMatch = pathname.match(/^\/api\/watch\/poster\/([^/]+)$/);
       if (watchPosterMatch && (method === "GET" || method === "HEAD")) {
         await watch.servePoster(req, res, decodeURIComponent(watchPosterMatch[1]));
+        return;
+      }
+
+      const watchImageMatch = pathname.match(/^\/api\/watch\/image\/([^/]+)$/);
+      if (watchImageMatch && (method === "GET" || method === "HEAD")) {
+        await watch.serveImage(req, res, decodeURIComponent(watchImageMatch[1]));
         return;
       }
 

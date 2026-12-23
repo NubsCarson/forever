@@ -1,6 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Home, MessageCircle, Monitor, Smartphone, User } from 'lucide-react'
-import { GlassTabs } from '@/components/liquid-glass'
 import type { AuthSessionView, TabId } from '@/lib/types'
 import { VaultSafeIcon } from './Icons'
 import { UserAvatar } from './UserAvatar'
@@ -58,23 +57,31 @@ export function AppShell({
   const tabOptions = [
     {
       value: 'feed' as const,
-      label: '',
-      title: 'Feed',
-      'aria-label': 'Feed',
-      icon: <Home strokeWidth={1.9} aria-hidden="true" />,
+      label: 'Feed',
+      ariaLabel: 'Feed',
+      icon: (active: boolean) => (
+        <Home
+          className="size-[22px]"
+          strokeWidth={active ? 2.3 : 1.8}
+          aria-hidden="true"
+        />
+      ),
     },
     {
       value: 'chat' as const,
-      label: '',
-      title: 'Chat',
-      'aria-label': unreadChats > 0 ? `Chat, ${unreadChats} threads` : 'Chat',
-      icon: (
+      label: 'Chat',
+      ariaLabel: unreadChats > 0 ? `Chat, ${unreadChats} threads` : 'Chat',
+      icon: (active: boolean) => (
         <span className="relative inline-flex">
-          <MessageCircle strokeWidth={1.9} aria-hidden="true" />
+          <MessageCircle
+            className="size-[22px]"
+            strokeWidth={active ? 2.3 : 1.8}
+            aria-hidden="true"
+          />
           {unreadChats > 0 && (
             <span
               aria-hidden="true"
-              className="absolute -top-0.5 -right-1 size-1.5 rounded-full bg-[#2997ff]"
+              className="absolute -top-0.5 -right-1 size-2 rounded-full bg-[#1d9bf0]"
             />
           )}
         </span>
@@ -82,55 +89,49 @@ export function AppShell({
     },
     {
       value: 'vault' as const,
-      label: '',
-      title: 'Vault',
-      'aria-label': 'Vault',
-      icon: <VaultSafeIcon />,
+      label: 'Vault',
+      ariaLabel: 'Vault',
+      icon: () => <VaultSafeIcon className="size-[22px]" />,
     },
     {
       value: 'profile' as const,
-      label: '',
-      title: 'You',
-      'aria-label': session ? `Profile ${session.handle}` : 'Profile',
-      icon: session ? (
-        <UserAvatar
-          src={session.avatarUrl}
-          name={session.displayName}
-          size="xs"
-          className={`size-6 text-[10px] transition-shadow ${
-            activeTab === 'profile'
-              ? 'border-white/70 ring-[1.5px] ring-white'
-              : 'border-white/20 opacity-90'
-          }`}
-        />
-      ) : (
-        <User strokeWidth={1.9} aria-hidden="true" />
-      ),
+      label: 'Profile',
+      ariaLabel: session ? `Profile ${session.handle}` : 'Profile',
+      icon: (active: boolean) =>
+        session ? (
+          <UserAvatar
+            src={session.avatarUrl}
+            name={session.displayName}
+            size="xs"
+            className={`size-6 text-[10px] transition-shadow ${
+              active ? 'border-white ring-2 ring-white' : 'border-[#2f3336] opacity-85'
+            }`}
+          />
+        ) : (
+          <User
+            className="size-[22px]"
+            strokeWidth={active ? 2.3 : 1.8}
+            aria-hidden="true"
+          />
+        ),
     },
   ]
 
   const mainClassName =
     activeTab === 'chat'
-      ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+      ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-black'
       : activeTab === 'feed' || activeTab === 'profile'
-        ? 'forever-scroller relative z-10 min-h-0 flex-1 overflow-y-auto'
-        : 'forever-scroller relative z-10 min-h-0 flex-1 overflow-y-auto px-3.5 pb-24'
+        ? 'forever-scroller relative z-10 min-h-0 flex-1 overflow-y-auto bg-black'
+        : 'forever-scroller relative z-10 min-h-0 flex-1 overflow-y-auto bg-black px-4 pb-8'
 
-  const hideDockClass = hasFullScreenOverlay
+  const hideBottomBarClass = hasFullScreenOverlay
     ? 'hidden'
     : hideChromeOnMobile
       ? 'hidden @[44rem]:flex'
       : 'flex'
 
-  const hideBottomFadeClass = hasFullScreenOverlay
-    ? 'hidden'
-    : hideChromeOnMobile
-      ? 'hidden @[44rem]:block'
-      : 'block'
-
   return (
-    <div className="studio-backdrop relative flex min-h-dvh w-full flex-col bg-black text-[#f5f5f7]">
-      {/* Main headerless layout wrapper */}
+    <div className="studio-backdrop relative flex min-h-dvh w-full flex-col bg-black text-[#e7e9ea]">
       <div
         className={
           isPhoneDesktop
@@ -141,18 +142,18 @@ export function AppShell({
         <div
           className={
             isPhoneDesktop
-              ? 'forever-stage relative isolate flex h-dvh w-full flex-col overflow-clip bg-black text-[#f5f5f7] min-[900px]:h-[min(844px,calc(100dvh-24px))] min-[900px]:w-[390px] min-[900px]:rounded-[44px] min-[900px]:border-[6px] min-[900px]:border-[#1f1f24] min-[900px]:shadow-[0_24px_72px_-20px_rgb(0_0_0/0.85)]'
-              : 'forever-stage relative isolate flex h-dvh w-full flex-col overflow-clip bg-black text-[#f5f5f7] min-[900px]:h-[calc(100dvh-24px)] min-[900px]:max-w-4xl min-[900px]:rounded-[24px] min-[900px]:border min-[900px]:border-white/10'
+              ? 'forever-stage relative isolate flex h-dvh w-full flex-col overflow-clip bg-black text-[#e7e9ea] min-[900px]:h-[min(844px,calc(100dvh-24px))] min-[900px]:w-[390px] min-[900px]:rounded-[44px] min-[900px]:border-[6px] min-[900px]:border-[#2f3336] min-[900px]:shadow-[0_24px_72px_-20px_rgb(0_0_0/0.85)]'
+              : 'forever-stage relative isolate flex h-dvh w-full flex-col overflow-clip bg-black text-[#e7e9ea] min-[900px]:h-[calc(100dvh-24px)] min-[900px]:max-w-4xl min-[900px]:rounded-[24px] min-[900px]:border min-[900px]:border-[#2f3336]'
           }
         >
           {/* Minimal iOS status bar in desktop Phone View */}
           {isPhoneDesktop && (
             <div
               aria-hidden="true"
-              className="hidden min-[900px]:flex shrink-0 items-center justify-between bg-black px-7 pt-2.5 pb-1 text-[12px] font-semibold tracking-tight text-white select-none"
+              className="hidden shrink-0 items-center justify-between bg-black px-7 pt-2.5 pb-1 text-[12px] font-semibold tracking-tight text-white select-none min-[900px]:flex"
             >
               <span className="tabular-nums">9:41</span>
-              <span className="h-[22px] w-[84px] rounded-full bg-[#0b0b0c] ring-1 ring-white/[0.06]" />
+              <span className="h-[22px] w-[84px] rounded-full bg-[#16181c]" />
               <span className="flex items-center gap-1.5 text-[11px] opacity-85">
                 <span>5G</span>
                 <span className="inline-flex h-[11px] w-[20px] items-center rounded-[3px] border border-current p-[1.5px]">
@@ -165,76 +166,77 @@ export function AppShell({
           {gateScreen ? (
             <div className="relative flex min-h-0 flex-1 flex-col bg-black">{gateScreen}</div>
           ) : (
-            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div className="relative flex min-h-0 flex-1 flex-col bg-black">
               <main ref={mainRef} id="main-content" className={mainClassName}>
                 {children}
               </main>
 
-              {/* Full-screen pushed views (PostThreadView / other user's ProfileView) */}
-              {fullScreenView}
-
-              {/* Floating action (e.g. Feed + Compose button) */}
+              {/* Floating Compose FAB (X-style bottom right above tab bar) */}
               {floatingAction && !hideChromeOnMobile && !hasFullScreenOverlay && (
                 <div
                   className="pointer-events-auto absolute right-4 z-30"
-                  style={{ bottom: 'calc(4.75rem + env(safe-area-inset-bottom, 0px))' }}
+                  style={{ bottom: 'calc(4.5rem + env(safe-area-inset-bottom, 0px))' }}
                 >
                   {floatingAction}
                 </div>
               )}
 
-              {/* Subtle monochrome toast */}
+              {/* Crisp native X-style solid OLED bottom tab bar */}
+              <nav
+                aria-label="Primary"
+                className={`${hideBottomBarClass} shrink-0 items-center justify-around border-t border-[#2f3336] bg-black`}
+                style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+              >
+                <div className="mx-auto grid h-[52px] w-full max-w-[600px] grid-cols-4">
+                  {tabOptions.map((tab) => {
+                    const active = activeTab === tab.value
+                    return (
+                      <button
+                        key={tab.value}
+                        type="button"
+                        onClick={() => onTabChange(tab.value)}
+                        aria-label={tab.ariaLabel}
+                        aria-current={active ? 'page' : undefined}
+                        title={tab.label}
+                        className={`flex h-full w-full items-center justify-center transition-colors ${
+                          active ? 'text-[#e7e9ea]' : 'text-[#71767b] hover:text-[#e7e9ea]'
+                        }`}
+                      >
+                        {tab.icon(active)}
+                      </button>
+                    )
+                  })}
+                </div>
+              </nav>
+
+              {/* Full-screen pushed views (PostThreadView / other user's ProfileView) */}
+              {fullScreenView}
+
+              {/* Full-screen OLED sheets (Compose, Settings, Billing, EditProfile, SaveVault, CreatePool) */}
+              {overlays}
+
+              {/* Crisp OLED toast notification */}
               {toastMessage && (
                 <div
                   role="status"
                   aria-live="polite"
-                  className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4"
+                  className="pointer-events-none absolute inset-x-0 z-[70] flex justify-center px-4"
                   style={{
-                    bottom: hasFullScreenOverlay
-                      ? 'calc(4.5rem + env(safe-area-inset-bottom, 0px))'
-                      : 'calc(4.85rem + env(safe-area-inset-bottom, 0px))',
+                    bottom: 'calc(4.5rem + env(safe-area-inset-bottom, 0px))',
                   }}
                 >
-                  <span className="rounded-full border border-white/15 bg-[#121214]/95 px-3.5 py-1.5 text-[12px] font-medium text-white shadow-lg backdrop-blur-xl">
+                  <span className="rounded-full bg-[#1d9bf0] px-4 py-2 text-[13px] font-semibold text-white shadow-lg">
                     {toastMessage}
                   </span>
                 </div>
               )}
-
-              {/* Soft OLED black fade behind floating 4-tab Liquid Glass dock */}
-              <div
-                aria-hidden="true"
-                className={`${hideBottomFadeClass} pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black via-black/80 to-transparent`}
-                style={{ height: 'calc(5rem + env(safe-area-inset-bottom, 0px))' }}
-              />
-
-              {/* Compact Icon-Only Floating 4-Tab Liquid Glass Bottom Dock */}
-              <nav
-                aria-label="Primary"
-                className={`${hideDockClass} pointer-events-none absolute inset-x-0 bottom-0 z-30 justify-center px-3.5`}
-                style={{ paddingBottom: 'max(0.65rem, env(safe-area-inset-bottom, 0px))' }}
-              >
-                <div className="pointer-events-auto flex h-[50px] w-full max-w-[236px] items-center rounded-full border border-white/14 bg-[#0d0d0f]/92 p-1 shadow-[0_12px_32px_-12px_rgb(0_0_0/0.75)] backdrop-blur-2xl">
-                  <GlassTabs
-                    aria-label="App sections"
-                    size="sm"
-                    value={activeTab}
-                    onValueChange={onTabChange}
-                    highlightClassName="bg-[#202024] shadow-sm"
-                    className="h-full w-full gap-0.5 bg-transparent! p-0! [&_[role=radio]]:min-h-[40px] [&_[role=radio]]:h-[40px] [&_[role=radio]]:min-w-0 [&_[role=radio]]:flex-1 [&_[role=radio]]:px-0 [&_[role=radio]]:gap-0 [&_[role=radio]_svg]:size-[20px]"
-                    options={tabOptions}
-                  />
-                </div>
-              </nav>
             </div>
           )}
-
-          {!gateScreen && overlays}
         </div>
       </div>
 
-      {/* Discreet desktop-only Phone / Full layout switcher (bottom-right, zero top header) */}
-      <div className="hidden min-[900px]:flex fixed right-4 bottom-4 z-30 items-center rounded-full border border-white/12 bg-[#0d0d0f]/90 p-1 shadow-lg backdrop-blur-xl">
+      {/* Discreet desktop-only Phone / Full layout switcher */}
+      <div className="fixed right-4 bottom-4 z-30 hidden items-center rounded-full border border-[#2f3336] bg-[#16181c] p-1 shadow-lg min-[900px]:flex">
         <button
           type="button"
           onClick={() => onDesktopModeChange('phone')}
@@ -242,7 +244,7 @@ export function AppShell({
           aria-label="Phone frame layout"
           title="Phone layout"
           className={`inline-flex size-8 items-center justify-center rounded-full transition-colors ${
-            isPhoneDesktop ? 'bg-white text-black' : 'text-[#8e8e98] hover:text-white'
+            isPhoneDesktop ? 'bg-[#eff3f4] text-black' : 'text-[#71767b] hover:text-[#e7e9ea]'
           }`}
         >
           <Smartphone className="size-4" aria-hidden="true" />
@@ -254,7 +256,7 @@ export function AppShell({
           aria-label="Desktop full layout"
           title="Full layout"
           className={`inline-flex size-8 items-center justify-center rounded-full transition-colors ${
-            !isPhoneDesktop ? 'bg-white text-black' : 'text-[#8e8e98] hover:text-white'
+            !isPhoneDesktop ? 'bg-[#eff3f4] text-black' : 'text-[#71767b] hover:text-[#e7e9ea]'
           }`}
         >
           <Monitor className="size-4" aria-hidden="true" />

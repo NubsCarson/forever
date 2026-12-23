@@ -16,6 +16,7 @@ import { SaveVaultSheet } from './components/SaveVaultSheet'
 import { SettingsDialog } from './components/SettingsDialog'
 import { VaultTab } from './components/VaultTab'
 import {
+  activateLocalPlan,
   ApiError,
   boostFeedPost,
   createFeedPost,
@@ -29,10 +30,12 @@ import {
   fetchChatOverview,
   fetchFeed,
   fetchPools,
+  fetchProfile,
   fetchSession,
   fetchVault,
   logoutSession,
   pledgePool,
+  purchaseLocalCredits,
   refundPool,
   registerDeviceChatKey,
   sendEncryptedDm,
@@ -45,6 +48,7 @@ import {
 import {
   decryptMessageOnDevice,
   encryptMessageForPeer,
+  fileToBase64,
   getOrCreateDeviceKeypair,
 } from './lib/crypto'
 import { registerNativeBackHandler, tapHaptic } from './lib/native'
@@ -62,7 +66,7 @@ import type {
   CrowdfundPool,
   DecryptedChatMessage,
   ExtraCreditPack,
-  FeedPost,
+  FeedPostView,
   FeedTag,
   PlanId,
   ProfileUpdateRequest,
@@ -89,9 +93,6 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('feed')
   const [feedTab, setFeedTab] = useState<FeedViewTab>('for-you')
   const [desktopMode, setDesktopMode] = useState<'phone' | 'full'>('phone')
-  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(min-width: 900px)').matches : false,
-  )
 
   const [sessionBooting, setSessionBooting] = useState(true)
   const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null)
@@ -106,7 +107,7 @@ export function App() {
   const [plans, setPlans] = useState<SubscriptionPlan[]>([])
   const [creditPacks, setCreditPacks] = useState<ExtraCreditPack[]>([])
 
-  const [posts, setPosts] = useState<FeedPost[]>([])
+  const [posts, setPosts] = useState<FeedPostView[]>([])
   const [feedLoading, setFeedLoading] = useState(true)
   const [justSavedPost, setJustSavedPost] = useState(false)
 
@@ -135,20 +136,12 @@ export function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const toastTimerRef = useRef<number | null>(null)
 
-  const inlineDialogs = isDesktopViewport && desktopMode === 'phone'
   const isSubscribed = Boolean(usage?.isSubscribed)
   const topOverlay = navStack.length > 0 ? navStack[navStack.length - 1] : null
 
   useEffect(() => {
     document.title = session ? TAB_DOC_TITLES[activeTab] : 'Forever'
   }, [activeTab, session])
-
-  useEffect(() => {
-    const mql = window.matchMedia('(min-width: 900px)')
-    const onChange = (e: MediaQueryListEvent) => setIsDesktopViewport(e.matches)
-    mql.addEventListener('change', onChange)
-    return () => mql.removeEventListener('change', onChange)
-  }, [])
 
   const announce = useCallback((text: string) => {
     setAnnouncement('')
@@ -202,24 +195,24 @@ export function App() {
 
   const handleNativeBackRef = useRef<() => boolean>(() => false)
   handleNativeBackRef.current = () => {
-    if (settingsOpen) {
-      setSettingsOpen(false)
-      return true
-    }
     if (billingOpen) {
       setBillingOpen(false)
-      return true
-    }
-    if (saveVaultOpen) {
-      setSaveVaultOpen(false)
       return true
     }
     if (editProfileOpen) {
       setEditProfileOpen(false)
       return true
     }
+    if (saveVaultOpen) {
+      setSaveVaultOpen(false)
+      return true
+    }
     if (createPoolOpen) {
       setCreatePoolOpen(false)
+      return true
+    }
+    if (settingsOpen) {
+      setSettingsOpen(false)
       return true
     }
     if (composeOpen) {
@@ -252,6 +245,21 @@ export function App() {
     },
     [session],
   )
+
+  const handleOpenMyEditProfile = useCallback(async () => {
+    if (!session) return
+    if (editingProfile && editingProfile.handle.toLowerCase() === session.handle.toLowerCase()) {
+      setEditProfileOpen(true)
+      return
+    }
+    try {
+      const res = await fetchProfile(session.handle)
+      setEditingProfile(res.profile)
+      setEditProfileOpen(true)
+    } catch {
+      showToast('Unable to load profile details right now.')
+    }
+  }, [editingProfile, session, showToast])
 
   const decryptRecords = useCallback(async (records: ChatMessageRecord[]) => {
     const entries = await Promise.all(
@@ -386,7 +394,7 @@ export function App() {
         }
         const checkoutStatus = params.get('checkout')
         if (checkoutStatus === 'success') {
-          showToast('Checkout completed. Plan activates once Stripe confirms.')
+          showToast('Checkout completed. Your plan will activate shortly.')
         }
       }
 
@@ -438,6 +446,7 @@ export function App() {
     await logoutSession()
     setSession(null)
     setUsage(null)
+    setEditingProfile(null)
     setContacts([])
     setConversations([])
     setDecryptedByMessageId({})
@@ -455,18 +464,56 @@ export function App() {
     announce('Signed out')
   }
 
-  const handlePublishPost = async (params: { body: string; tag: FeedTag }) => {
+  const handlePublishPost = async (params: { body: string; mediaFile?: File | null }) => {
     try {
-      const res = await createFeedPost(params)
+      let mediaUrl: string | undefined
+      let tag: FeedTag = 'Community'
+      let uploadedMime: string | undefined
+
+      if (params.mediaFile) {
+        const file = params.mediaFile
+        const isImage = file.type.startsWith('image/')
+        const isVideo = file.type.startsWith('video/')
+        const dataBase64 = await fileToBase64(file)
+        const vaultRes = await createVaultItem({
+          kind: isImage ? 'photo' : 'file',
+          title: file.name.replace(/\.[^.]+$/, '') || 'Post attachment',
+          fileName: file.name,
+          mime: file.type || 'application/octet-stream',
+          dataBase64,
+        })
+        setVaultItems((prev) => [vaultRes.item, ...prev])
+        setUsage(vaultRes.usage)
+        mediaUrl = vaultRes.item.rawUrl
+        uploadedMime = file.type || undefined
+        tag = isVideo ? 'Video' : isImage ? 'Photo' : 'Community'
+      }
+
+      const res = await createFeedPost({
+        body: params.body,
+        tag,
+        ...(mediaUrl ? { mediaUrl } : {}),
+      })
+      const createdPost: FeedPostView = uploadedMime
+        ? {
+            ...res.post,
+            mediaMime: res.post.mediaMime ?? uploadedMime,
+            mediaKind: uploadedMime.startsWith('video/')
+              ? 'video'
+              : uploadedMime.startsWith('image/')
+                ? 'photo'
+                : res.post.mediaKind,
+          }
+        : res.post
+
       tapHaptic('medium')
-      setPosts((prev) => [res.post, ...prev])
+      setPosts((prev) => [createdPost, ...prev])
       setUsage(res.usage)
       setJustSavedPost(true)
       window.setTimeout(() => setJustSavedPost(false), 3000)
       announce('Post published')
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
-        setComposeOpen(false)
         setBillingTab(usage?.isSubscribed ? 'credits' : 'plans')
         setBillingOpen(true)
       }
@@ -519,7 +566,7 @@ export function App() {
       } catch (err) {
         if (err instanceof ApiError && err.status === 402) {
           openBilling('credits')
-          showToast('Add Extra Usage credits to boost')
+          showToast('Add Extra Credits to boost')
         } else {
           showToast(err instanceof Error ? err.message : 'Unable to boost post right now.')
         }
@@ -530,7 +577,7 @@ export function App() {
   )
 
   const handleSharePost = useCallback(
-    (post: FeedPost) => {
+    (post: FeedPostView) => {
       const shareUrl = `${window.location.origin}/?post=${encodeURIComponent(post.id)}`
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         void navigator.clipboard.writeText(shareUrl).catch(() => {})
@@ -587,16 +634,16 @@ export function App() {
       upsertPool(res.pool)
       setUsage(res.usage)
       if (res.graduated) {
-        showToast('Pool 100% funded and inscribed!')
+        showToast('Pool 100% funded!')
       } else if (res.cappedToRemaining) {
-        showToast(`Pledged ${formatCentsUsd(res.chargedCents)} (filled target)`)
+        showToast(`Pledged ${formatCentsUsd(res.chargedCents)} (goal reached)`)
       } else {
         showToast(`Pledged ${formatCentsUsd(res.chargedCents)}`)
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
         openBilling('credits')
-        showToast('Add Extra Usage credits to pledge')
+        showToast('Add Extra Credits to pledge')
       } else {
         showToast(err instanceof Error ? err.message : 'Unable to pledge right now.')
       }
@@ -608,7 +655,7 @@ export function App() {
       const res = await withdrawPool(poolId)
       upsertPool(res.pool)
       setUsage(res.usage)
-      showToast(`Refunded ${formatCentsUsd(res.refundedCents)} to Extra Usage`)
+      showToast(`Refunded ${formatCentsUsd(res.refundedCents)} to Extra Credits`)
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to withdraw pledge right now.')
     }
@@ -619,7 +666,7 @@ export function App() {
       const res = await refundPool(poolId)
       upsertPool(res.pool)
       setUsage(res.usage)
-      showToast(`Refunded ${formatCentsUsd(res.refundedCents)} to Extra Usage`)
+      showToast(`Refunded ${formatCentsUsd(res.refundedCents)} to Extra Credits`)
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to claim refund right now.')
     }
@@ -657,7 +704,7 @@ export function App() {
         setActiveTab('chat')
         setSelectedChatPeer(res.peer.handle)
       } catch {
-        showToast(`Could not find registered user ${normalized}`)
+        showToast(`Could not find user ${normalized}`)
       }
     },
     [decryptRecords, session, showToast],
@@ -687,7 +734,7 @@ export function App() {
       })
 
       await decryptRecords([res.message])
-      announce(`Encrypted message sent to ${peer.handle}`)
+      announce(`Message sent to ${peer.handle}`)
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
         setBillingTab(usage?.isSubscribed ? 'credits' : 'plans')
@@ -731,6 +778,37 @@ export function App() {
     window.location.assign(res.url)
   }
 
+  const handleActivateLocalBilling = async (params: {
+    planId?: PlanId
+    packId?: CreditPackId
+  }) => {
+    if (params.planId) {
+      const res = await activateLocalPlan(params.planId)
+      setUsage(res.usage)
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              planId: res.usage.planId,
+              subscriptionStatus: res.usage.subscriptionStatus,
+              isSubscribed: res.usage.isSubscribed,
+            }
+          : prev,
+      )
+      tapHaptic('medium')
+      showToast('Subscription activated')
+      announce('Subscription activated')
+      return
+    }
+    if (params.packId) {
+      const res = await purchaseLocalCredits(params.packId)
+      setUsage(res.usage)
+      tapHaptic('medium')
+      showToast(`Extra Credits balance: ${res.usage.extraCreditsDisplay}`)
+      announce('Extra Credits added')
+    }
+  }
+
   const handleToggleAutoExtraUsage = async (enabled: boolean) => {
     const res = await updateExtraUsagePreference(enabled)
     setUsage(res.usage)
@@ -739,11 +817,6 @@ export function App() {
 
   const unreadChats = session ? conversations.filter((c) => c.messages.length > 0).length : 0
   const hideChromeOnMobile = activeTab === 'chat' && selectedChatPeer !== null
-  const usageCaption = usage
-    ? usage.isSubscribed
-      ? `${usage.usagePercent}% of monthly usage`
-      : 'Subscribe to post'
-    : undefined
 
   const activeThreadInitialPost = useMemo(() => {
     if (topOverlay?.kind !== 'post') return null
@@ -832,9 +905,9 @@ export function App() {
                 setComposeOpen(true)
               }}
               aria-label="New post"
-              className="inline-flex size-12 items-center justify-center rounded-full bg-white text-black shadow-[0_10px_28px_-8px_rgb(0_0_0/0.75)] transition-transform hover:opacity-90 active:scale-95"
+              className="inline-flex size-14 items-center justify-center rounded-full bg-[#1d9bf0] text-white shadow-[0_8px_24px_-4px_rgba(0,0,0,0.75)] transition-transform hover:opacity-95 active:scale-95"
             >
-              <Plus className="size-6 stroke-[2.2]" aria-hidden="true" />
+              <Plus className="size-6 stroke-[2.5]" aria-hidden="true" />
             </button>
           ) : undefined
         }
@@ -842,51 +915,50 @@ export function App() {
           <>
             <ComposeSheet
               open={composeOpen}
-              inline={inlineDialogs}
               session={session}
               isSubscribed={isSubscribed}
-              usageCaption={usageCaption}
               onOpenChange={setComposeOpen}
+              onNeedSubscribe={() => openBilling('plans')}
               onPublish={handlePublishPost}
             />
             <CreatePoolSheet
               open={createPoolOpen}
-              inline={inlineDialogs}
               onOpenChange={setCreatePoolOpen}
               onCreatePool={handleCreatePool}
             />
-            <EditProfileSheet
-              open={editProfileOpen}
-              inline={inlineDialogs}
-              profile={editingProfile}
-              onOpenChange={setEditProfileOpen}
-              onSave={handleSaveProfile}
-            />
             <SaveVaultSheet
               open={saveVaultOpen}
-              inline={inlineDialogs}
               session={session}
               onOpenChange={setSaveVaultOpen}
               onSaveItem={handleSaveVaultItem}
             />
+            <SettingsDialog
+              open={settingsOpen}
+              session={session}
+              usage={usage}
+              onOpenEditProfile={() => void handleOpenMyEditProfile()}
+              onOpenBilling={() => openBilling('plans')}
+              onSignOut={handleSignOut}
+              onOpenChange={setSettingsOpen}
+            />
+            <EditProfileSheet
+              open={editProfileOpen}
+              profile={editingProfile}
+              onOpenChange={setEditProfileOpen}
+              onSave={handleSaveProfile}
+            />
             <BillingSheet
               open={billingOpen}
-              inline={inlineDialogs}
               initialTab={billingTab}
               plans={plans}
               creditPacks={creditPacks}
               currentPlanId={usage?.planId ?? session?.planId ?? null}
               extraCreditsDisplay={usage?.extraCreditsDisplay ?? '$0.00'}
               billingEnabled={Boolean(authConfig?.billingEnabled)}
+              localBillingEnabled={Boolean(authConfig?.localBillingEnabled)}
               onOpenChange={setBillingOpen}
               onStartCheckout={handleStartStripeCheckout}
-            />
-            <SettingsDialog
-              open={settingsOpen}
-              inline={inlineDialogs}
-              session={session}
-              onSignOut={handleSignOut}
-              onOpenChange={setSettingsOpen}
+              onActivateLocalBilling={handleActivateLocalBilling}
             />
           </>
         }

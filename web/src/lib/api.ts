@@ -1,5 +1,4 @@
 import type {
-  AccountAdvancedResponse,
   AuthConfigResponse,
   AuthSessionView,
   BillingUsageResponse,
@@ -17,7 +16,7 @@ import type {
   EncryptedKeyBackup,
   ExtraCreditPack,
   FeedComment,
-  FeedPost,
+  FeedPostView,
   FeedTag,
   FollowToggleResponse,
   PlanId,
@@ -27,8 +26,6 @@ import type {
   ProfileUpdateRequest,
   RefundPoolResponse,
   RelayerReceipt,
-  StewardAuditEntry,
-  StewardEvaluateResponse,
   StripeCheckoutResponse,
   SubscriptionPlan,
   UserProfile,
@@ -188,6 +185,26 @@ export async function createStripeCheckout(params: {
   })
 }
 
+export async function activateLocalPlan(planId: PlanId): Promise<{
+  ok: true
+  usage: BillingUsageResponse
+}> {
+  return apiRequest('/api/billing/apple-pay', {
+    method: 'POST',
+    body: JSON.stringify({ planId }),
+  })
+}
+
+export async function purchaseLocalCredits(packId: CreditPackId): Promise<{
+  ok: true
+  usage: BillingUsageResponse
+}> {
+  return apiRequest('/api/billing/topup', {
+    method: 'POST',
+    body: JSON.stringify({ packId }),
+  })
+}
+
 export async function updateExtraUsagePreference(enabled: boolean): Promise<{
   ok: true
   usage: BillingUsageResponse
@@ -199,7 +216,7 @@ export async function updateExtraUsagePreference(enabled: boolean): Promise<{
 }
 
 export async function fetchFeed(): Promise<{
-  items: FeedPost[]
+  items: FeedPostView[]
   liveCount: number
   source: string
   updatedAt: string
@@ -212,7 +229,7 @@ export async function createFeedPost(params: {
   tag?: FeedTag
   mediaUrl?: string
 }): Promise<{
-  post: FeedPost
+  post: FeedPostView
   usage: BillingUsageResponse
   receipt: RelayerReceipt
 }> {
@@ -275,7 +292,7 @@ export async function refundPool(poolId: string): Promise<RefundPoolResponse> {
 }
 
 export async function fetchPostComments(postId: string): Promise<{
-  post: FeedPost
+  post: FeedPostView
   comments: FeedComment[]
   total: number
 }> {
@@ -307,7 +324,6 @@ export async function updateMyProfile(
 ): Promise<{
   profile: UserProfile
   session: AuthSessionView
-  auditEntry: StewardAuditEntry
 }> {
   return apiRequest('/api/profiles/me', {
     method: 'PUT',
@@ -355,7 +371,6 @@ export async function sendEncryptedDm(params: {
 }): Promise<{
   message: ChatMessageRecord
   usage: BillingUsageResponse
-  auditEntry: StewardAuditEntry
 }> {
   return apiRequest('/api/chat/messages', {
     method: 'POST',
@@ -397,35 +412,11 @@ export function vaultRawHref(rawUrl: string): string {
   return `${resolved}${sep}token=${encodeURIComponent(token)}`
 }
 
-export async function fetchAccountAdvanced(): Promise<AccountAdvancedResponse> {
-  return apiRequest('/api/account/advanced')
-}
-
 export async function exportEncryptedKeyBackup(passphrase: string): Promise<{
   encryptedBackup: EncryptedKeyBackup
-  auditEntry: StewardAuditEntry
 }> {
   return apiRequest('/api/account/advanced/export-encrypted', {
     method: 'POST',
     body: JSON.stringify({ passphrase }),
   })
-}
-
-export async function evaluateStewardGuard(params: {
-  action: string
-  programId: string
-  estimatedRentLamports?: number
-  lamportsTransfer?: number
-}): Promise<{ status: number; data: StewardEvaluateResponse }> {
-  const token = getStoredToken()
-  const headers = new Headers({ 'Content-Type': 'application/json' })
-  if (token) headers.set('Authorization', `Bearer ${token}`)
-  const res = await fetch(resolveApiUrl('/api/steward/evaluate'), {
-    method: 'POST',
-    headers,
-    credentials: 'include',
-    body: JSON.stringify(params),
-  })
-  const data = (await res.json()) as StewardEvaluateResponse
-  return { status: res.status, data }
 }

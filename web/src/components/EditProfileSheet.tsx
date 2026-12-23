@@ -1,12 +1,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { Camera, RotateCcw, X } from 'lucide-react'
-import {
-  GlassDialog,
-  GlassDialogContent,
-  GlassDialogDescription,
-  GlassDialogTitle,
-} from '@/components/liquid-glass/glass-dialog'
+import { Camera, RotateCcw } from 'lucide-react'
 import type { ProfileUpdateRequest, UserProfile } from '@/lib/types'
+import { OledSheet } from './OledSheet'
 import { UserAvatar } from './UserAvatar'
 
 const MAX_AVATAR_BYTES = 80 * 1024
@@ -62,7 +57,6 @@ async function cropAndResizeImageToJpegDataUrl(file: File): Promise<string> {
 
 interface EditProfileSheetProps {
   open: boolean
-  inline?: boolean
   profile: UserProfile | null
   onOpenChange: (open: boolean) => void
   onSave: (input: ProfileUpdateRequest) => Promise<void>
@@ -70,7 +64,6 @@ interface EditProfileSheetProps {
 
 export function EditProfileSheet({
   open,
-  inline = false,
   profile,
   onOpenChange,
   onSave,
@@ -147,43 +140,55 @@ export function EditProfileSheet({
   }
 
   return (
-    <GlassDialog open={open} onOpenChange={onOpenChange} modal={inline ? 'trap-focus' : true}>
-      <GlassDialogContent
-        inline={inline}
-        className="w-[min(24.5rem,calc(100%-1.5rem))] max-h-[84dvh] gap-3 rounded-[28px] px-4 pt-4 pb-4"
+    <OledSheet
+      open={open}
+      ariaLabel="Edit profile"
+      onOpenChange={onOpenChange}
+      zIndexClass="z-[55]"
+    >
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="mx-auto flex h-full w-full max-w-[600px] flex-col bg-black"
       >
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <GlassDialogTitle className="text-[17px] leading-tight font-semibold tracking-tight">
-              Edit Profile
-            </GlassDialogTitle>
-            <GlassDialogDescription className="mt-0.5 text-[12px] leading-tight opacity-65">
-              Update your {profile?.handle ?? 'Forever'} profile.
-            </GlassDialogDescription>
-          </div>
-
-          <button
-            type="button"
-            aria-label="Close edit profile"
-            onClick={() => onOpenChange(false)}
-            className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full bg-white/10 transition-colors hover:bg-white/16"
-          >
-            <X className="size-4" aria-hidden="true" />
-          </button>
-        </div>
-
-        <form
-          onSubmit={(e) => void handleSubmit(e)}
-          className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-0.5"
+        <header
+          className="shrink-0 border-b border-[#2f3336] bg-black"
+          style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
         >
-          {/* Avatar preview + Change Photo + Reset */}
-          <div className="flex flex-col gap-2.5 rounded-2xl border border-white/10 bg-white/[0.03] p-3">
-            <div className="flex items-center gap-3">
+          <div className="flex h-[52px] items-center justify-between gap-2 px-4">
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              className="inline-flex min-h-[44px] items-center px-1 text-[16px] font-normal text-[#e7e9ea] transition-colors hover:text-white"
+            >
+              Cancel
+            </button>
+
+            <h2 className="truncate text-[17px] font-bold tracking-tight text-[#e7e9ea]">
+              Edit profile
+            </h2>
+
+            <button
+              type="submit"
+              disabled={saving || processingPhoto || displayName.trim().length === 0}
+              className="inline-flex min-h-[34px] items-center justify-center rounded-full bg-[#eff3f4] px-4 text-[14px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-40"
+            >
+              {saving ? 'Saving...' : 'Save'}
+            </button>
+          </div>
+        </header>
+
+        <div
+          className="forever-scroller min-h-0 flex-1 overflow-y-auto px-4 pt-5"
+          style={{ paddingBottom: 'max(2rem, env(safe-area-inset-bottom, 0px))' }}
+        >
+          <div className="flex flex-col gap-4">
+            {/* Avatar picker */}
+            <div className="flex items-center gap-4 rounded-2xl border border-[#2f3336] bg-[#16181c] p-4">
               <UserAvatar
                 src={avatarUrl || undefined}
                 name={displayName || profile?.displayName || 'You'}
                 size="xl"
-                className="size-14 text-[20px]"
+                className="size-16 shrink-0 text-[22px]"
               />
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                 <input
@@ -196,63 +201,61 @@ export function EditProfileSheet({
                 />
                 <label
                   htmlFor={photoInputId}
-                  className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-full bg-white px-3.5 text-[12.5px] font-semibold text-black transition-opacity hover:opacity-90"
+                  className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full bg-[#eff3f4] px-3.5 text-[13px] font-bold text-black transition-opacity hover:bg-white"
                 >
                   <Camera className="size-3.5" aria-hidden="true" />
-                  <span>{processingPhoto ? 'Resizing...' : 'Change Photo'}</span>
+                  <span>{processingPhoto ? 'Resizing...' : 'Change photo'}</span>
                 </label>
 
                 {avatarUrl && (
                   <button
                     type="button"
                     onClick={() => setAvatarUrl('')}
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-white/14 px-3 text-[12px] font-medium text-white/80 transition-colors hover:border-white/30 hover:text-white"
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-[#2f3336] bg-black px-3 text-[12.5px] font-semibold text-[#e7e9ea] transition-colors hover:border-[#71767b]"
                   >
-                    <RotateCcw className="size-3" aria-hidden="true" />
+                    <RotateCcw className="size-3.5" aria-hidden="true" />
                     <span>Reset</span>
                   </button>
                 )}
               </div>
             </div>
-          </div>
 
-          <div className="flex flex-col gap-1">
-            <label htmlFor={nameId} className="text-[12px] font-medium text-white/75">
-              Display Name
-            </label>
-            <input
-              id={nameId}
-              type="text"
-              maxLength={48}
-              required
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="Your name"
-              className="min-h-[40px] w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-[14px] text-white outline-none placeholder:text-white/35 focus:border-white/35"
-            />
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center justify-between">
-              <label htmlFor={bioId} className="text-[12px] font-medium text-white/75">
-                Bio
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={nameId} className="text-[13px] font-medium text-[#71767b]">
+                Name
               </label>
-              <span className="text-[11px] text-white/45 tabular-nums">{bio.length}/220</span>
+              <input
+                id={nameId}
+                type="text"
+                maxLength={48}
+                required
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Your name"
+                className="min-h-[46px] w-full rounded-xl border border-[#2f3336] bg-[#16181c] px-3.5 text-[15px] text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
+              />
             </div>
-            <textarea
-              id={bioId}
-              rows={3}
-              maxLength={220}
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              placeholder="Tell people about yourself..."
-              className="w-full resize-none rounded-xl border border-white/12 bg-white/[0.04] px-3 py-2 text-[14px] leading-snug text-white outline-none placeholder:text-white/35 focus:border-white/35"
-            />
-          </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="flex flex-col gap-1">
-              <label htmlFor={locationId} className="text-[12px] font-medium text-white/75">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <label htmlFor={bioId} className="text-[13px] font-medium text-[#71767b]">
+                  Bio
+                </label>
+                <span className="text-[12px] text-[#71767b] tabular-nums">{bio.length}/220</span>
+              </div>
+              <textarea
+                id={bioId}
+                rows={4}
+                maxLength={220}
+                value={bio}
+                onChange={(e) => setBio(e.target.value)}
+                placeholder="Tell people about yourself..."
+                className="w-full resize-none rounded-xl border border-[#2f3336] bg-[#16181c] px-3.5 py-2.5 text-[15px] leading-snug text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={locationId} className="text-[13px] font-medium text-[#71767b]">
                 Location
               </label>
               <input
@@ -262,12 +265,12 @@ export function EditProfileSheet({
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
                 placeholder="City"
-                className="min-h-[40px] w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-[13.5px] text-white outline-none placeholder:text-white/35 focus:border-white/35"
+                className="min-h-[46px] w-full rounded-xl border border-[#2f3336] bg-[#16181c] px-3.5 text-[15px] text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
               />
             </div>
 
-            <div className="flex flex-col gap-1">
-              <label htmlFor={websiteId} className="text-[12px] font-medium text-white/75">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={websiteId} className="text-[13px] font-medium text-[#71767b]">
                 Website
               </label>
               <input
@@ -277,35 +280,18 @@ export function EditProfileSheet({
                 value={website}
                 onChange={(e) => setWebsite(e.target.value)}
                 placeholder="https://..."
-                className="min-h-[40px] w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-[13.5px] text-white outline-none placeholder:text-white/35 focus:border-white/35"
+                className="min-h-[46px] w-full rounded-xl border border-[#2f3336] bg-[#16181c] px-3.5 text-[15px] text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
               />
             </div>
-          </div>
 
-          {error && (
-            <p role="alert" className="rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] font-medium text-rose-300">
-              {error}
-            </p>
-          )}
-
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => onOpenChange(false)}
-              className="inline-flex min-h-[38px] items-center justify-center rounded-full border border-white/14 px-4 text-[13px] font-medium text-white/80 hover:bg-white/[0.06]"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving || processingPhoto || displayName.trim().length === 0}
-              className="inline-flex min-h-[38px] items-center justify-center rounded-full bg-white px-5 text-[13px] font-semibold text-black transition-opacity hover:opacity-90 disabled:opacity-35"
-            >
-              {saving ? 'Saving...' : 'Save Profile'}
-            </button>
+            {error && (
+              <p role="alert" className="text-[13px] font-medium text-[#f4212e]">
+                {error}
+              </p>
+            )}
           </div>
-        </form>
-      </GlassDialogContent>
-    </GlassDialog>
+        </div>
+      </form>
+    </OledSheet>
   )
 }

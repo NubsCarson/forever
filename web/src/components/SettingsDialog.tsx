@@ -1,429 +1,329 @@
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import {
   ArrowLeft,
-  CheckCircle2,
+  Check,
   ChevronRight,
   Copy,
-  KeyRound,
-  LogOut,
-  ShieldAlert,
-  ShieldCheck,
-  Terminal,
-  X,
+  CreditCard,
+  Download,
+  Lock,
+  User,
 } from 'lucide-react'
-import { GlassButton } from '@/components/liquid-glass'
-import {
-  GlassDialog,
-  GlassDialogContent,
-  GlassDialogDescription,
-  GlassDialogTitle,
-} from '@/components/liquid-glass/glass-dialog'
-import {
-  evaluateStewardGuard,
-  exportEncryptedKeyBackup,
-  fetchAccountAdvanced,
-} from '@/lib/api'
-import type {
-  AccountAdvancedResponse,
-  AuthSessionView,
-  EncryptedKeyBackup,
-  StewardEvaluateResponse,
-} from '@/lib/types'
+import { exportEncryptedKeyBackup } from '@/lib/api'
+import type { AuthSessionView, BillingUsageResponse, EncryptedKeyBackup } from '@/lib/types'
+import { OledSheet } from './OledSheet'
 import { UserAvatar } from './UserAvatar'
 
 interface SettingsDialogProps {
   open: boolean
-  inline?: boolean
   session: AuthSessionView | null
+  usage: BillingUsageResponse | null
+  onOpenEditProfile: () => void
+  onOpenBilling: () => void
   onSignOut: () => Promise<void>
   onOpenChange: (open: boolean) => void
 }
 
+function triggerBackupDownload(backup: EncryptedKeyBackup, handle: string) {
+  const cleanHandle = handle.replace(/^@+/, '').replace(/[^a-zA-Z0-9._-]/g, '') || 'account'
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `forever-recovery-backup-${cleanHandle}.json`
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 export function SettingsDialog({
   open,
-  inline = false,
   session,
+  usage,
+  onOpenEditProfile,
+  onOpenBilling,
   onSignOut,
   onOpenChange,
 }: SettingsDialogProps) {
   const passphraseId = useId()
-  const [view, setView] = useState<'main' | 'hood'>('main')
-  const [advanced, setAdvanced] = useState<AccountAdvancedResponse | null>(null)
-  const [loadingHood, setLoadingHood] = useState(false)
-  const [hoodError, setHoodError] = useState<string | null>(null)
-
-  const [guardResult, setGuardResult] = useState<StewardEvaluateResponse | null>(null)
-  const [testingGuard, setTestingGuard] = useState(false)
-
+  const [subview, setSubview] = useState<'main' | 'backup'>('main')
   const [passphrase, setPassphrase] = useState('')
-  const [exporting, setExporting] = useState(false)
-  const [exportedBackup, setExportedBackup] = useState<EncryptedKeyBackup | null>(null)
-  const [copiedBackup, setCopiedBackup] = useState(false)
+  const [downloading, setDownloading] = useState(false)
+  const [backupFile, setBackupFile] = useState<EncryptedKeyBackup | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [signingOut, setSigningOut] = useState(false)
 
   useEffect(() => {
     if (!open) {
-      setView('main')
-      setGuardResult(null)
-      setExportedBackup(null)
+      setSubview('main')
       setPassphrase('')
-      setHoodError(null)
+      setBackupFile(null)
+      setCopied(false)
+      setError(null)
     }
   }, [open])
 
-  const loadUnderTheHood = async () => {
-    setView('hood')
-    if (!session) return
-    setLoadingHood(true)
-    setHoodError(null)
-    try {
-      const data = await fetchAccountAdvanced()
-      setAdvanced(data)
-    } catch (err) {
-      setHoodError(err instanceof Error ? err.message : 'Unable to load technical inspection.')
-    } finally {
-      setLoadingHood(false)
-    }
-  }
-
-  const handleTestPolicyGuard = async () => {
-    setTestingGuard(true)
-    setHoodError(null)
-    try {
-      const { data } = await evaluateStewardGuard({
-        action: 'unauthorized_transfer_probe',
-        programId: '11111111111111111111111111111111',
-        lamportsTransfer: 25000000,
-      })
-      setGuardResult(data)
-      const refreshed = await fetchAccountAdvanced()
-      setAdvanced(refreshed)
-    } catch (err) {
-      setHoodError(err instanceof Error ? err.message : 'Policy test failed.')
-    } finally {
-      setTestingGuard(false)
-    }
-  }
-
-  const handleExportEncrypted = async (event: FormEvent) => {
+  const handleDownloadBackup = async (event: FormEvent) => {
     event.preventDefault()
+    if (!session || downloading) return
     if (passphrase.trim().length < 8) {
-      setHoodError('Enter a passphrase with at least 8 characters for encrypted export.')
+      setError('Choose a backup password with at least 8 characters.')
       return
     }
-    setExporting(true)
-    setHoodError(null)
+    setError(null)
+    setDownloading(true)
     try {
       const res = await exportEncryptedKeyBackup(passphrase.trim())
-      setExportedBackup(res.encryptedBackup)
-      const refreshed = await fetchAccountAdvanced()
-      setAdvanced(refreshed)
+      setBackupFile(res.encryptedBackup)
+      triggerBackupDownload(res.encryptedBackup, session.handle)
     } catch (err) {
-      setHoodError(err instanceof Error ? err.message : 'Encrypted key export failed.')
+      setError(err instanceof Error ? err.message : 'Unable to create recovery backup right now.')
     } finally {
-      setExporting(false)
+      setDownloading(false)
     }
   }
 
   const handleCopyBackup = async () => {
-    if (!exportedBackup) return
+    if (!backupFile) return
     try {
-      await navigator.clipboard.writeText(JSON.stringify(exportedBackup, null, 2))
-      setCopiedBackup(true)
-      window.setTimeout(() => setCopiedBackup(false), 2500)
+      await navigator.clipboard.writeText(JSON.stringify(backupFile, null, 2))
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2400)
     } catch {
-      // ignore clipboard restrictions
+      // ignore clipboard errors
     }
   }
 
+  const handleSignOutClick = async () => {
+    if (signingOut) return
+    setSigningOut(true)
+    try {
+      await onSignOut()
+      onOpenChange(false)
+    } finally {
+      setSigningOut(false)
+    }
+  }
+
+  const planSubtitle = usage?.isSubscribed
+    ? `${usage.planName} · ${usage.usagePercent}% monthly usage`
+    : 'No active plan · View plans'
+
   return (
-    <GlassDialog open={open} onOpenChange={onOpenChange} modal={inline ? 'trap-focus' : true}>
-      <GlassDialogContent
-        inline={inline}
-        className="w-[min(25rem,calc(100%-1.5rem))] gap-3 rounded-[34px] px-5 pt-5 pb-4"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            {view === 'hood' && (
-              <button
-                type="button"
-                aria-label="Back to Settings"
-                onClick={() => setView('main')}
-                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full bg-current/8 hover:bg-current/14"
-              >
-                <ArrowLeft className="size-4" aria-hidden="true" />
-              </button>
-            )}
-            <GlassDialogTitle className="truncate text-[18px] font-bold">
-              {view === 'main' ? 'Settings' : 'Under the Hood (Steward & Solana)'}
-            </GlassDialogTitle>
+    <OledSheet open={open} ariaLabel="Settings" onOpenChange={onOpenChange} zIndexClass="z-50">
+      <div className="mx-auto flex h-full w-full max-w-[600px] flex-col bg-black">
+        {/* Sticky header */}
+        <header
+          className="shrink-0 border-b border-[#2f3336] bg-black"
+          style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
+        >
+          <div className="flex h-[52px] items-center gap-2 px-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (subview === 'backup') {
+                  setSubview('main')
+                  setError(null)
+                } else {
+                  onOpenChange(false)
+                }
+              }}
+              aria-label={subview === 'backup' ? 'Back to Settings' : 'Close Settings'}
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-[#e7e9ea] transition-colors hover:bg-[#16181c]"
+            >
+              <ArrowLeft className="size-5" aria-hidden="true" />
+            </button>
+
+            <h2 className="min-w-0 truncate text-[18px] font-bold tracking-tight text-[#e7e9ea]">
+              {subview === 'backup' ? 'Recovery Backup' : 'Settings'}
+            </h2>
           </div>
-          <button
-            type="button"
-            aria-label="Close Settings"
-            onClick={() => onOpenChange(false)}
-            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full bg-current/8 hover:bg-current/14"
-          >
-            <X className="size-4" aria-hidden="true" />
-          </button>
-        </div>
+        </header>
 
-        <GlassDialogDescription className="mt-0 text-[13px] opacity-75">
-          {view === 'main'
-            ? 'Manage your account and optional advanced inspection.'
-            : 'Optional developer inspection for your managed Steward policy vault, Solana allowlist, and Ed25519 audit trail.'}
-        </GlassDialogDescription>
-
-        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-0.5">
-          {view === 'main' ? (
-            <>
-              {/* Account card */}
-              <div className="rounded-2xl border border-current/12 bg-current/[0.04] p-3.5">
-                {session ? (
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
+        {/* Scrollable body */}
+        <div
+          className="forever-scroller min-h-0 flex-1 overflow-y-auto"
+          style={{ paddingBottom: 'max(2rem, env(safe-area-inset-bottom, 0px))' }}
+        >
+          {subview === 'main' ? (
+            <div className="flex flex-col">
+              <div className="divide-y divide-[#2f3336] border-b border-[#2f3336]">
+                {/* Account */}
+                <button
+                  type="button"
+                  onClick={onOpenEditProfile}
+                  className="flex min-h-[68px] w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#16181c]"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    {session ? (
                       <UserAvatar
                         src={session.avatarUrl}
                         name={session.displayName}
                         size="md"
-                        className="size-10 text-[14px]"
+                        className="size-10 shrink-0"
                       />
-                      <div className="min-w-0">
-                        <p className="truncate text-[15px] font-bold">{session.displayName}</p>
-                        <p className="truncate text-[12px] opacity-70">
-                          {session.handle} ·{' '}
-                          {session.provider === 'privy' ? 'Privy' : 'Local Steward Vault'}
-                        </p>
-                      </div>
+                    ) : (
+                      <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[#16181c] text-[#71767b]">
+                        <User className="size-5" aria-hidden="true" />
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-[15px] font-semibold text-[#e7e9ea]">Account</p>
+                      <p className="mt-0.5 truncate text-[13px] text-[#71767b]">
+                        {session ? `${session.displayName} · ${session.handle}` : 'Edit profile'}
+                      </p>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void onSignOut().then(() => onOpenChange(false))
-                      }}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-rose-500/12 px-3 text-[12px] font-semibold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
-                    >
-                      <LogOut className="size-3.5" aria-hidden="true" />
-                      <span>Sign out</span>
-                    </button>
                   </div>
-                ) : (
-                  <p className="text-[13px] font-medium">Not signed in yet</p>
-                )}
-              </div>
+                  <ChevronRight className="size-5 shrink-0 text-[#71767b]" aria-hidden="true" />
+                </button>
 
-              {/* Under the Hood disclosure */}
-              <button
-                type="button"
-                onClick={() => void loadUnderTheHood()}
-                className="flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl border border-current/12 bg-current/[0.04] px-3.5 py-3 text-left transition-colors hover:border-current/25"
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-current/10">
-                    <Terminal className="size-4" aria-hidden="true" />
+                {/* Subscription & Usage */}
+                <button
+                  type="button"
+                  onClick={onOpenBilling}
+                  className="flex min-h-[68px] w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#16181c]"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[#16181c] text-[#e7e9ea]">
+                      <CreditCard className="size-[18px]" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-[15px] font-semibold text-[#e7e9ea]">
+                        Subscription & Usage
+                      </p>
+                      <p className="mt-0.5 truncate text-[13px] text-[#71767b]">{planSubtitle}</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="size-5 shrink-0 text-[#71767b]" aria-hidden="true" />
+                </button>
+
+                {/* Recovery Backup */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null)
+                    setSubview('backup')
+                  }}
+                  className="flex min-h-[68px] w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#16181c]"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[#16181c] text-[#e7e9ea]">
+                      <Download className="size-[18px]" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-[15px] font-semibold text-[#e7e9ea]">
+                        Recovery Backup
+                      </p>
+                      <p className="mt-0.5 truncate text-[13px] text-[#71767b]">
+                        Download an encrypted account backup file
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="size-5 shrink-0 text-[#71767b]" aria-hidden="true" />
+                </button>
+
+                {/* Privacy */}
+                <div className="flex items-start gap-3 px-4 py-4">
+                  <span className="mt-0.5 inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[#16181c] text-[#e7e9ea]">
+                    <Lock className="size-[18px]" aria-hidden="true" />
                   </span>
-                  <div className="min-w-0">
-                    <p className="text-[14px] font-bold">Under the Hood (Steward & Solana)</p>
-                    <p className="text-[12px] opacity-70">
-                      Managed Ed25519 identity, allowlist, audit log, key export
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[15px] font-semibold text-[#e7e9ea]">Privacy</p>
+                      <span className="shrink-0 text-[12px] font-semibold text-[#00ba7c]">
+                        Always On
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[13px] leading-snug text-[#71767b]">
+                      Private Likes are always enabled. Posts you like are visible only to you, and
+                      direct messages stay encrypted on your device.
                     </p>
                   </div>
                 </div>
-                <ChevronRight className="size-4 shrink-0 opacity-60" aria-hidden="true" />
-              </button>
-            </>
-          ) : !session ? (
-            <div className="rounded-2xl border border-current/12 bg-current/[0.04] p-4 text-center text-[13px]">
-              <p className="font-semibold">Sign in first to inspect your Steward managed vault.</p>
+              </div>
+
+              {/* Sign Out */}
+              {session && (
+                <div className="mt-6 border-y border-[#2f3336]">
+                  <button
+                    type="button"
+                    disabled={signingOut}
+                    onClick={() => void handleSignOutClick()}
+                    className="flex min-h-[52px] w-full items-center px-4 text-left text-[15px] font-semibold text-[#f4212e] transition-colors hover:bg-[#f4212e]/10 disabled:opacity-50"
+                  >
+                    {signingOut ? 'Signing out...' : 'Sign Out'}
+                  </button>
+                </div>
+              )}
             </div>
-          ) : loadingHood ? (
-            <div className="h-36 animate-pulse rounded-2xl bg-current/8" />
           ) : (
-            <>
-              {hoodError && (
-                <p role="alert" className="rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] font-semibold text-rose-500 dark:text-rose-300">
-                  {hoodError}
+            <form
+              onSubmit={(e) => void handleDownloadBackup(e)}
+              className="flex flex-col gap-4 px-4 pt-5"
+            >
+              <p className="text-[14px] leading-relaxed text-[#71767b]">
+                Protect your backup file with a password you will remember. Save the downloaded file
+                somewhere safe in case you switch devices.
+              </p>
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor={passphraseId} className="text-[13px] font-medium text-[#e7e9ea]">
+                  Backup password
+                </label>
+                <input
+                  id={passphraseId}
+                  type="password"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder="At least 8 characters"
+                  autoComplete="new-password"
+                  className="min-h-[48px] w-full rounded-xl border border-[#2f3336] bg-[#16181c] px-3.5 text-[15px] text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
+                />
+              </div>
+
+              {error && (
+                <p role="alert" className="text-[13px] font-medium text-[#f4212e]">
+                  {error}
                 </p>
               )}
 
-              {advanced && (
-                <>
-                  {/* Steward Managed Identity */}
-                  <div className="rounded-2xl border border-current/12 bg-current/[0.04] p-3 text-[12px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold">Steward Managed Identity</span>
-                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
-                        {advanced.steward.keyStorage}
-                      </span>
-                    </div>
-                    <dl className="mt-2 flex flex-col gap-1.5 font-mono text-[11px]">
-                      <div>
-                        <dt className="font-sans text-[10px] uppercase opacity-60">Solana Ed25519 Address</dt>
-                        <dd className="break-all">{advanced.steward.solanaAddress}</dd>
-                      </div>
-                      {advanced.steward.privyDid && (
-                        <div>
-                          <dt className="font-sans text-[10px] uppercase opacity-60">Privy DID</dt>
-                          <dd className="break-all">{advanced.steward.privyDid}</dd>
-                        </div>
-                      )}
-                      <div>
-                        <dt className="font-sans text-[10px] uppercase opacity-60">Fee Payer Sponsor (0 SOL needed)</dt>
-                        <dd className="break-all">{advanced.treasurySponsor.feePayerAddress}</dd>
-                      </div>
-                      <div className="flex flex-wrap gap-2 pt-1 font-sans text-[11px]">
-                        <span className="rounded-full bg-current/8 px-2 py-0.5">
-                          Steward: {advanced.steward.mode}
-                        </span>
-                        <span className="rounded-full bg-current/8 px-2 py-0.5">
-                          Broadcast: {advanced.treasurySponsor.broadcastToMainnet ? 'mainnet live' : advanced.treasurySponsor.mode}
-                        </span>
-                      </div>
-                    </dl>
+              <button
+                type="submit"
+                disabled={downloading || passphrase.trim().length < 8}
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-[#eff3f4] px-5 text-[15px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-40"
+              >
+                <Download className="size-4" aria-hidden="true" />
+                <span>{downloading ? 'Preparing backup...' : 'Download Backup'}</span>
+              </button>
+
+              {backupFile && (
+                <div className="rounded-2xl border border-[#2f3336] bg-[#16181c] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#00ba7c]">
+                      <Check className="size-4" aria-hidden="true" />
+                      <span>Backup ready</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyBackup()}
+                      className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-[#2f3336] bg-black px-3 text-[12px] font-semibold text-[#e7e9ea] transition-colors hover:border-[#71767b]"
+                    >
+                      <Copy className="size-3.5" aria-hidden="true" />
+                      <span>{copied ? 'Copied' : 'Copy'}</span>
+                    </button>
                   </div>
-
-                  {/* Active Program Allowlist & Fail-Closed Guard Test */}
-                  <div className="rounded-2xl border border-current/12 bg-current/[0.04] p-3 text-[12px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold">Active Program Allowlist</span>
-                      <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-600 dark:text-sky-300">
-                        Fail-Closed
-                      </span>
-                    </div>
-                    <ul className="mt-2 flex flex-col gap-1 font-mono text-[11px]">
-                      {advanced.policy.programAllowlist.map((prog) => (
-                        <li key={prog} className="rounded-lg bg-current/[0.06] px-2 py-1 break-all">
-                          {prog}
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="mt-2 text-[11px] opacity-75">
-                      Max rent/tx: {advanced.policy.maxRentPerTxLamports.toLocaleString()} lamports · Monthly spent:{' '}
-                      {advanced.policy.monthlySpentLamports.toLocaleString()} /{' '}
-                      {advanced.policy.monthlySpendCapLamports.toLocaleString()} lamports
-                    </p>
-
-                    <div className="mt-2.5 flex flex-col gap-2">
-                      <GlassButton
-                        size="sm"
-                        material="tinted"
-                        disabled={testingGuard}
-                        icon={<ShieldAlert aria-hidden="true" />}
-                        iconPosition="start"
-                        onClick={() => void handleTestPolicyGuard()}
-                        className="w-full bg-amber-500 text-neutral-950"
-                      >
-                        {testingGuard ? 'Testing Policy Engine...' : 'Test Unauthorized Transfer Block'}
-                      </GlassButton>
-
-                      {guardResult && (
-                        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/12 p-2.5 text-[11px]">
-                          <p className="font-bold text-emerald-700 dark:text-emerald-300">
-                            Policy Result: {guardResult.decision} ({guardResult.ruleId})
-                          </p>
-                          <p className="mt-0.5 opacity-85">{guardResult.reason}</p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Tamper-Evident Signed Audit Log */}
-                  <div className="rounded-2xl border border-current/12 bg-current/[0.04] p-3 text-[12px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold">Signed Audit Log ({advanced.auditSummary.totalEntries})</span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
-                        <ShieldCheck className="size-3" aria-hidden="true" />
-                        <span>{advanced.auditSummary.allSignaturesValid ? 'Ed25519 Verified' : 'Check Needed'}</span>
-                      </span>
-                    </div>
-
-                    <ul className="mt-2 flex max-h-44 flex-col gap-1.5 overflow-y-auto pr-1">
-                      {advanced.recentAudit.slice(0, 8).map((entry) => (
-                        <li key={entry.id} className="rounded-xl bg-current/[0.06] p-2 text-[11px]">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold">
-                              #{entry.seq} · {entry.action}
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                entry.decision === 'ALLOW'
-                                  ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
-                                  : 'bg-rose-500/20 text-rose-600 dark:text-rose-300'
-                              }`}
-                            >
-                              {entry.decision}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 opacity-75">{entry.reason}</p>
-                          <p className="mt-0.5 font-mono text-[10px] opacity-60">
-                            sig: {entry.signatureHex.slice(0, 28)}...
-                          </p>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  {/* Encrypted Key Export */}
-                  <form
-                    onSubmit={handleExportEncrypted}
-                    className="rounded-2xl border border-current/12 bg-current/[0.04] p-3 text-[12px]"
-                  >
-                    <p className="flex items-center gap-1.5 font-bold">
-                      <KeyRound className="size-3.5" aria-hidden="true" />
-                      <span>Encrypted Key Export (AES-256-GCM)</span>
-                    </p>
-                    <label htmlFor={passphraseId} className="mt-1.5 block text-[11px] opacity-75">
-                      Choose a backup passphrase (min 8 characters)
-                    </label>
-                    <div className="mt-1.5 flex gap-2">
-                      <input
-                        id={passphraseId}
-                        type="password"
-                        value={passphrase}
-                        onChange={(e) => setPassphrase(e.target.value)}
-                        placeholder="Passphrase"
-                        autoComplete="new-password"
-                        className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-current/15 bg-current/[0.05] px-3 text-[13px] outline-none focus:border-[#0071e3]"
-                      />
-                      <GlassButton
-                        type="submit"
-                        size="md"
-                        material="tinted"
-                        disabled={exporting}
-                        className="bg-[#0071e3] text-white"
-                      >
-                        {exporting ? 'Sealing...' : 'Export'}
-                      </GlassButton>
-                    </div>
-
-                    {exportedBackup && (
-                      <div className="mt-2.5 rounded-xl bg-current/[0.06] p-2.5 font-mono text-[10px]">
-                        <div className="flex items-center justify-between gap-2 font-sans text-[11px] font-semibold">
-                          <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-300">
-                            <CheckCircle2 className="size-3.5" aria-hidden="true" />
-                            <span>{exportedBackup.format}</span>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyBackup()}
-                            className="inline-flex items-center gap-1 rounded-full bg-current/10 px-2 py-0.5 hover:bg-current/18"
-                          >
-                            <Copy className="size-3" aria-hidden="true" />
-                            <span>{copiedBackup ? 'Copied' : 'Copy JSON'}</span>
-                          </button>
-                        </div>
-                        <p className="mt-1 break-all opacity-75">
-                          cipher: {exportedBackup.cipher} · ct: {exportedBackup.ciphertextHex.slice(0, 48)}...
-                        </p>
-                      </div>
-                    )}
-                  </form>
-                </>
+                  <p className="mt-1.5 text-[13px] leading-snug text-[#71767b]">
+                    Your encrypted recovery file has been downloaded. Keep both the file and your
+                    password in a safe place.
+                  </p>
+                </div>
               )}
-            </>
+            </form>
           )}
         </div>
-      </GlassDialogContent>
-    </GlassDialog>
+      </div>
+    </OledSheet>
   )
 }

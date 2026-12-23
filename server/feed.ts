@@ -3,6 +3,7 @@ import path from "node:path";
 import type {
   BillingUsageResponse,
   FeedComment,
+  FeedMediaKind,
   FeedPost,
   FeedTag,
   RelayerReceipt,
@@ -13,16 +14,300 @@ import { normalizeHandle } from "./auth.js";
 import { BillingEngine } from "./billing.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
 import { readJsonFile, sha256Hex, stripDashes, writeJsonFileAtomic } from "./storage.js";
-import { getGatewayBaseUrl, WatchService } from "./watch.js";
+import {
+  BLOCKCHAN_BOARDS,
+  CACHE_TTL_MS,
+  OFFLINE_CACHE_TTL_MS,
+  WatchService,
+  fetchGatewayTableRows,
+  getGatewayBaseUrl,
+  getGlobalFeedTableId,
+  hueFromSig,
+} from "./watch.js";
 
 /**
  * Live Feed Service (/api/feed & /api/feed/:postId/comments):
- * - Combines real live on-chain media hydrated from IQ_GATEWAY_URL with real posts
- *   published by authenticated users (zero seeded personas, captions, likes, or replies).
+ * - Aggregates real live on-chain IQ feeds from IQ_GATEWAY_URL in parallel
+ *   (IQ Global Feed + all 6 BlockChan boards + SolTube/media catalog) alongside
+ *   real posts published by authenticated users (zero seeded personas or fake posts).
  * - Persists user posts, comments, likes, and boosts cleanly to data/feed.json.
  */
 
 const VALID_TAGS: FeedTag[] = ["Community", "Music", "Video", "Photo", "Note"];
+const MAX_LIVE_ONCHAIN_POSTS = 120;
+const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,128}$/;
+
+function isValidBase58Signature(value: string): boolean {
+  return BASE58_SIG_RE.test(value.trim());
+}
+
+function resolveBlockchanImageUrl(rawImg: unknown, gatewayBase: string): string | undefined {
+  if (typeof rawImg !== "string") return undefined;
+  const trimmed = rawImg.trim();
+  if (!trimmed) return undefined;
+  if (isValidBase58Signature(trimmed)) {
+    return `${gatewayBase}/img/${encodeURIComponent(trimmed)}.png`;
+  }
+  if (trimmed.startsWith("https://")) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:" && parsed.hostname.length > 0) {
+        return parsed.toString();
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function toIsoTimestamp(primary: unknown, fallback?: unknown): string {
+  for (const candidate of [primary, fallback]) {
+    if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > 0) {
+      const ms = candidate > 1_000_000_000_000 ? candidate : candidate * 1000;
+      const date = new Date(ms);
+      if (!Number.isNaN(date.getTime())) {
+        return date.toISOString();
+      }
+    }
+  }
+  return new Date().toISOString();
+}
+
+function shortHandleFromAddress(address: unknown, fallback: string): string {
+  if (typeof address !== "string") return fallback;
+  const clean = address.trim().replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+  if (clean.length < 4) return fallback;
+  return `@${clean.slice(0, 8)}`;
+}
+
+function shortDisplayFromAddress(address: unknown, fallback: string): string {
+  if (typeof address !== "string") return fallback;
+  const trimmed = address.trim();
+  if (trimmed.length < 8) return fallback;
+  return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
+}
+
+function extractDataUriFilename(raw: string): string | null {
+  const match = raw.match(/^data:[^;,]+;[^,]*\bname=([^;,]+)/i);
+  if (!match?.[1]) return null;
+  let decoded = match[1];
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep raw filename if not URI-encoded
+  }
+  const clean = stripDashes(decoded).slice(0, 120);
+  return clean.length > 0 ? clean : null;
+}
+
+function hasDataUriBlob(text: string): boolean {
+  return /^\s*data:[^,]+;base64,/i.test(text) || (text.includes(";base64,") && text.length > 512);
+}
+
+function inferMediaKind(post: FeedPost): FeedMediaKind {
+  if (post.mediaKind) return post.mediaKind;
+  if (post.videoUrl) return "video";
+  if (post.imageUrl || post.mediaUrl) return "photo";
+  if (post.tag === "Note") return "note";
+  return "text";
+}
+
+function isMediaPost(post: FeedPost): boolean {
+  const kind = inferMediaKind(post);
+  return (
+    kind === "video" ||
+    kind === "photo" ||
+    Boolean(post.videoUrl || post.imageUrl || post.mediaUrl)
+  );
+}
+
+function parseGlobalFeedRow(row: Record<string, unknown>, gatewayBase: string): FeedPost | null {
+  const txSig =
+    typeof row.__txSignature === "string"
+      ? row.__txSignature.trim()
+      : typeof row.signature === "string"
+        ? row.signature.trim()
+        : "";
+  if (txSig.length < 32) return null;
+
+  const who =
+    typeof row.who === "string" && row.who.trim().length > 0
+      ? row.who.trim()
+      : typeof row.__signer === "string"
+        ? row.__signer.trim()
+        : "";
+  const authorHandle = shortHandleFromAddress(who, "@onchain");
+  const authorName = shortDisplayFromAddress(who, "On-Chain User");
+  const createdAt = toIsoTimestamp(row.__blockTime, row.time);
+  const avatarHue = hueFromSig(who || txSig);
+  const kind = typeof row.kind === "string" ? row.kind.trim().toLowerCase() : "";
+  const rawBody = typeof row.body === "string" ? row.body : "";
+  const id = `feed_iq_${sha256Hex(txSig).slice(0, 16)}`;
+
+  const explicitCaption =
+    typeof row.caption === "string" && row.caption.trim()
+      ? stripDashes(row.caption).slice(0, 500)
+      : typeof row.title === "string" && row.title.trim()
+        ? stripDashes(row.title).slice(0, 500)
+        : typeof row.name === "string" && row.name.trim()
+          ? stripDashes(row.name).slice(0, 500)
+          : "";
+
+  const basePost = {
+    id,
+    authorHandle,
+    authorName,
+    avatarHue,
+    sourceLabel: "IQ Feed",
+    savedForever: true as const,
+    createdAt,
+    likesCount: 0,
+    commentsCount: 0,
+    boostsCount: 0,
+    boostedCents: 0,
+    provenance: {
+      source: "live-gateway" as const,
+      txSignature: txSig,
+    },
+  };
+
+  if (kind === "image") {
+    const imageUrl = `${gatewayBase}/img/${encodeURIComponent(txSig)}.png`;
+    let caption = explicitCaption;
+    if (!caption) {
+      if (rawBody.startsWith("data:")) {
+        caption = extractDataUriFilename(rawBody) || "";
+      } else if (!hasDataUriBlob(rawBody) && rawBody.trim().length > 0) {
+        caption = stripDashes(rawBody).slice(0, 2000);
+      }
+    }
+    return {
+      ...basePost,
+      body: caption,
+      mediaKind: "photo",
+      imageUrl,
+      mediaUrl: imageUrl,
+      mediaMime: "image/png",
+      tag: "Photo",
+    };
+  }
+
+  if (kind === "text" || kind === "note") {
+    if (hasDataUriBlob(rawBody)) return null;
+    const body = stripDashes(rawBody).slice(0, 4000);
+    if (!body) return null;
+    return {
+      ...basePost,
+      body,
+      mediaKind: kind === "note" ? "note" : "text",
+      tag: kind === "note" ? "Note" : "Community",
+    };
+  }
+
+  if (kind === "audio" || kind === "file") {
+    const fallbackLabel = kind === "audio" ? "On-chain audio clip" : "On-chain file archive";
+    let body = explicitCaption;
+    if (!body) {
+      if (rawBody.startsWith("data:")) {
+        body = extractDataUriFilename(rawBody) || fallbackLabel;
+      } else if (!hasDataUriBlob(rawBody) && rawBody.trim().length > 0) {
+        body = stripDashes(rawBody).slice(0, 500);
+      } else {
+        body = fallbackLabel;
+      }
+    }
+    return {
+      ...basePost,
+      body,
+      mediaKind: kind,
+      tag: kind === "audio" ? "Music" : "Note",
+    };
+  }
+
+  if (kind === "token") {
+    if (!rawBody || hasDataUriBlob(rawBody)) return null;
+    try {
+      const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      const name = typeof parsed.name === "string" ? stripDashes(parsed.name).slice(0, 80) : "";
+      const symbol =
+        typeof parsed.symbol === "string" ? stripDashes(parsed.symbol).slice(0, 32) : "";
+      const srcSig = typeof parsed.src === "string" ? parsed.src.trim() : "";
+      const imageUrl = isValidBase58Signature(srcSig)
+        ? `${gatewayBase}/img/${encodeURIComponent(srcSig)}.png`
+        : undefined;
+      if (!imageUrl && !name && !symbol) return null;
+      const subject = name || symbol || undefined;
+      const body =
+        symbol && name && symbol.toLowerCase() !== name.toLowerCase() ? `$${symbol}` : "";
+      return {
+        ...basePost,
+        ...(subject ? { subject } : {}),
+        body,
+        mediaKind: imageUrl ? "photo" : "text",
+        ...(imageUrl ? { imageUrl, mediaUrl: imageUrl, mediaMime: "image/png" } : {}),
+        tag: imageUrl ? "Photo" : "Community",
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+function parseBlockchanRow(
+  row: Record<string, unknown>,
+  boardLabel: string,
+  gatewayBase: string,
+): FeedPost | null {
+  const txSig =
+    typeof row.__txSignature === "string"
+      ? row.__txSignature.trim()
+      : typeof row.signature === "string"
+        ? row.signature.trim()
+        : "";
+  if (txSig.length < 32) return null;
+
+  const subject = typeof row.sub === "string" ? stripDashes(row.sub).slice(0, 160) : "";
+  const body =
+    typeof row.com === "string" && !hasDataUriBlob(row.com)
+      ? stripDashes(row.com).slice(0, 4000)
+      : "";
+  const imageUrl = resolveBlockchanImageUrl(row.img, gatewayBase);
+  if (!subject && !body && !imageUrl) return null;
+
+  const rawName = typeof row.name === "string" ? stripDashes(row.name).slice(0, 48) : "";
+  const authorName = rawName.length > 0 ? rawName : "Anonymous";
+  const signer = typeof row.__signer === "string" ? row.__signer.trim() : "";
+  const authorHandle = shortHandleFromAddress(signer, "@anonymous");
+  const createdAt = toIsoTimestamp(row.time, row.__blockTime);
+  const mediaKind: FeedMediaKind = imageUrl ? "photo" : "text";
+
+  return {
+    id: `feed_bc_${sha256Hex(txSig).slice(0, 16)}`,
+    authorHandle,
+    authorName,
+    avatarHue: hueFromSig(signer || txSig),
+    ...(subject ? { subject } : {}),
+    body,
+    mediaKind,
+    ...(imageUrl ? { imageUrl, mediaUrl: imageUrl } : {}),
+    sourceLabel: boardLabel,
+    tag: imageUrl ? "Photo" : "Community",
+    savedForever: true,
+    createdAt,
+    likesCount: 0,
+    commentsCount: 0,
+    boostsCount: 0,
+    boostedCents: 0,
+    provenance: {
+      source: "live-gateway",
+      txSignature: txSig,
+    },
+  };
+}
 
 export class FeedService {
   private readonly dataFilePath: string | null;
@@ -38,6 +323,11 @@ export class FeedService {
   private readonly watchService: WatchService;
   private readonly billing: BillingEngine;
   private readonly relayer: GaslessSponsorRelayer;
+  private cachedSocialPosts: FeedPost[] | null = null;
+  private cachedSocialSource: "live-gateway" | "offline" = "offline";
+  private cachedSocialGatewayBase = "";
+  private lastSocialFetchedAt = 0;
+  private gatewayReachable = false;
 
   constructor(
     watchService: WatchService,
@@ -124,6 +414,69 @@ export class FeedService {
     });
   }
 
+  public isGatewayReachable(): boolean {
+    return this.gatewayReachable;
+  }
+
+  private async fetchOnChainSocialPosts(forceRefresh = false): Promise<{
+    posts: FeedPost[];
+    source: "live-gateway" | "offline";
+    updatedAt: string;
+  }> {
+    const now = Date.now();
+    const gatewayBase = getGatewayBaseUrl();
+    const ttlMs = this.cachedSocialSource === "offline" ? OFFLINE_CACHE_TTL_MS : CACHE_TTL_MS;
+    if (
+      !forceRefresh &&
+      this.cachedSocialPosts &&
+      this.cachedSocialGatewayBase === gatewayBase &&
+      now - this.lastSocialFetchedAt < ttlMs
+    ) {
+      return {
+        posts: this.cachedSocialPosts,
+        source: this.cachedSocialSource,
+        updatedAt: new Date(this.lastSocialFetchedAt).toISOString(),
+      };
+    }
+
+    const [globalRows, ...boardRowLists] = await Promise.all([
+      fetchGatewayTableRows(gatewayBase, getGlobalFeedTableId(), 60),
+      ...BLOCKCHAN_BOARDS.map((board) => fetchGatewayTableRows(gatewayBase, board.tableId, 25)),
+    ]);
+
+    const anyReachable = globalRows !== null || boardRowLists.some((rows) => rows !== null);
+    const posts: FeedPost[] = [];
+
+    for (let i = 0; i < BLOCKCHAN_BOARDS.length; i += 1) {
+      const board = BLOCKCHAN_BOARDS[i];
+      const rows = boardRowLists[i];
+      if (!rows) continue;
+      for (const row of rows) {
+        const parsed = parseBlockchanRow(row, board.label, gatewayBase);
+        if (parsed) posts.push(parsed);
+      }
+    }
+
+    if (globalRows) {
+      for (const row of globalRows) {
+        const parsed = parseGlobalFeedRow(row, gatewayBase);
+        if (parsed) posts.push(parsed);
+      }
+    }
+
+    this.cachedSocialPosts = posts;
+    this.cachedSocialSource = anyReachable ? "live-gateway" : "offline";
+    this.cachedSocialGatewayBase = gatewayBase;
+    this.lastSocialFetchedAt = now;
+    this.gatewayReachable = anyReachable;
+
+    return {
+      posts,
+      source: this.cachedSocialSource,
+      updatedAt: new Date(now).toISOString(),
+    };
+  }
+
   private buildLiveVideoPost(video: WatchVideo): FeedPost {
     const postId = `feed_live_${video.id.slice(0, 16)}`;
     const signerShort = video.signerAddress
@@ -148,6 +501,8 @@ export class FeedService {
       authorName,
       avatarHue: video.accentHue,
       body,
+      mediaKind: "video",
+      sourceLabel: "SolTube",
       mediaUrl: posterUrl,
       mediaMime: "video/mp4",
       videoUrl: `/api/watch/stream/${video.id}`,
@@ -184,17 +539,49 @@ export class FeedService {
     });
   }
 
-  public async getFeed(viewer?: UserRecord | null): Promise<{
+  public async getFeed(
+    viewer?: UserRecord | null,
+    options?: { filter?: "all" | "media"; limit?: number; forceRefresh?: boolean },
+  ): Promise<{
     items: FeedPost[];
     liveCount: number;
     source: "live-gateway" | "offline";
     updatedAt: string;
   }> {
-    const watch = await this.watchService.getWatchCatalog();
-    const livePosts = watch.videos.slice(0, 12).map((v) => this.buildLiveVideoPost(v));
-    const combined = [...this.localPosts, ...livePosts];
+    const [watch, social] = await Promise.all([
+      this.watchService.getWatchCatalog(options?.forceRefresh),
+      this.fetchOnChainSocialPosts(options?.forceRefresh),
+    ]);
 
-    const items = combined.map((post) => {
+    const seenTx = new Set<string>();
+    const seenId = new Set<string>();
+    for (const local of this.localPosts) {
+      if (local.provenance.txSignature) seenTx.add(local.provenance.txSignature);
+      seenId.add(local.id);
+    }
+
+    const dedupedOnChain: FeedPost[] = [];
+    const onChainCandidates = [
+      ...watch.videos.map((v) => this.buildLiveVideoPost(v)),
+      ...social.posts,
+    ];
+    for (const candidate of onChainCandidates) {
+      const tx = candidate.provenance.txSignature;
+      if ((tx && seenTx.has(tx)) || seenId.has(candidate.id)) continue;
+      if (tx) seenTx.add(tx);
+      seenId.add(candidate.id);
+      dedupedOnChain.push(candidate);
+    }
+
+    dedupedOnChain.sort(
+      (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0),
+    );
+    const livePosts = dedupedOnChain.slice(0, MAX_LIVE_ONCHAIN_POSTS);
+
+    const combined = [...this.localPosts, ...livePosts];
+    combined.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+
+    let items = combined.map((post) => {
       const likesSet = this.likesByPostId.get(post.id);
       const likedByMe = viewer
         ? Boolean(likesSet?.has(viewer.userId) || likesSet?.has(viewer.handle.toLowerCase()))
@@ -205,6 +592,7 @@ export class FeedService {
       const boostStats = this.boostsByPostId.get(post.id);
       return {
         ...post,
+        mediaKind: inferMediaKind(post),
         authorName: ov ? ov.displayName : post.authorName,
         avatarHue: ov ? ov.avatarHue : post.avatarHue,
         ...(resolvedAvatarUrl ? { avatarUrl: resolvedAvatarUrl } : { avatarUrl: undefined }),
@@ -219,11 +607,28 @@ export class FeedService {
       };
     });
 
+    if (options?.filter === "media") {
+      items = items.filter(isMediaPost);
+    }
+    if (typeof options?.limit === "number" && options.limit > 0) {
+      items = items.slice(0, options.limit);
+    }
+
+    const liveCount = items.filter((p) => p.provenance.source === "live-gateway").length;
+    const source: "live-gateway" | "offline" =
+      watch.source === "live-gateway" || social.source === "live-gateway"
+        ? "live-gateway"
+        : "offline";
+    const updatedAt =
+      Date.parse(social.updatedAt) >= Date.parse(watch.updatedAt)
+        ? social.updatedAt
+        : watch.updatedAt;
+
     return {
       items,
-      liveCount: livePosts.length,
-      source: watch.source,
-      updatedAt: watch.updatedAt,
+      liveCount,
+      source,
+      updatedAt,
     };
   }
 
@@ -337,7 +742,16 @@ export class FeedService {
     | { ok: false; statusCode: number; error: string }
   > {
     const rawBody = typeof input.body === "string" ? input.body.trim() : "";
-    if (rawBody.length === 0) {
+    const gatewayPrefix = `${getGatewayBaseUrl()}/`;
+    const mediaUrl =
+      typeof input.mediaUrl === "string" &&
+      (input.mediaUrl.startsWith("/api/vault/") ||
+        input.mediaUrl.startsWith("/api/watch/image/") ||
+        input.mediaUrl.startsWith(gatewayPrefix))
+        ? input.mediaUrl
+        : undefined;
+
+    if (rawBody.length === 0 && !mediaUrl) {
       return { ok: false, statusCode: 400, error: "Write a short message before saving forever." };
     }
     if (rawBody.length > 2000) {
@@ -347,16 +761,20 @@ export class FeedService {
     const cleanBody = stripDashes(rawBody);
     const tag: FeedTag = VALID_TAGS.includes(input.tag as FeedTag)
       ? (input.tag as FeedTag)
-      : "Community";
-    const gatewayPrefix = `${getGatewayBaseUrl()}/`;
-    const mediaUrl =
-      typeof input.mediaUrl === "string" &&
-      (input.mediaUrl.startsWith("/api/vault/") || input.mediaUrl.startsWith(gatewayPrefix))
-        ? input.mediaUrl
-        : undefined;
+      : mediaUrl
+        ? "Photo"
+        : "Community";
+    const mediaKind: FeedMediaKind = mediaUrl
+      ? tag === "Video"
+        ? "video"
+        : "photo"
+      : tag === "Note"
+        ? "note"
+        : "text";
 
-    const payloadBytes = Buffer.byteLength(cleanBody, "utf8");
-    const contentSha256 = sha256Hex(cleanBody);
+    const hashInput = cleanBody || mediaUrl || "";
+    const payloadBytes = Buffer.byteLength(hashInput, "utf8");
+    const contentSha256 = sha256Hex(hashInput);
 
     const quota = this.billing.checkQuotaForSave(user.userId, 1, 0);
     const sponsored = await this.relayer.sponsorCodeInAction({
@@ -383,6 +801,8 @@ export class FeedService {
       avatarHue: user.avatarHue,
       ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
       body: cleanBody,
+      mediaKind,
+      ...(mediaKind === "photo" && mediaUrl ? { imageUrl: mediaUrl } : {}),
       mediaUrl,
       tag,
       savedForever: true,
@@ -531,7 +951,7 @@ export class FeedService {
     const { items } = await this.getFeed(viewer);
 
     const posts = items.filter((p) => p.authorHandle.toLowerCase() === targetLower);
-    const mediaPosts = posts.filter((p) => Boolean(p.videoUrl || p.mediaUrl));
+    const mediaPosts = posts.filter(isMediaPost);
 
     const isOwner = Boolean(viewer && viewer.handle.toLowerCase() === targetLower);
     if (!isOwner) {

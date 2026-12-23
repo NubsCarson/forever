@@ -1,17 +1,11 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { FileText, Image as ImageIcon, Upload, X } from 'lucide-react'
-import {
-  GlassDialog,
-  GlassDialogContent,
-  GlassDialogDescription,
-  GlassDialogTitle,
-} from '@/components/liquid-glass/glass-dialog'
+import { FileText, Image as ImageIcon, Upload } from 'lucide-react'
 import { fileToBase64 } from '@/lib/crypto'
 import type { AuthSessionView } from '@/lib/types'
+import { OledSheet } from './OledSheet'
 
 interface SaveVaultSheetProps {
   open: boolean
-  inline?: boolean
   session: AuthSessionView | null
   onOpenChange: (open: boolean) => void
   onSaveItem: (params: {
@@ -26,7 +20,6 @@ interface SaveVaultSheetProps {
 
 export function SaveVaultSheet({
   open,
-  inline = false,
   session,
   onOpenChange,
   onSaveItem,
@@ -77,7 +70,7 @@ export function SaveVaultSheet({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!session) return
+    if (!session || saving) return
 
     setError(null)
 
@@ -133,165 +126,170 @@ export function SaveVaultSheet({
     }
   }
 
+  const canSave =
+    !saving && (mode === 'note' ? noteBody.trim().length > 0 : pickedFile !== null)
+
   return (
-    <GlassDialog open={open} onOpenChange={onOpenChange} modal={inline ? 'trap-focus' : true}>
-      <GlassDialogContent
-        inline={inline}
-        className="w-[min(24.5rem,calc(100%-1.5rem))] gap-3 rounded-[28px] px-4 pt-4 pb-4"
+    <OledSheet open={open} ariaLabel="Save to Vault" onOpenChange={onOpenChange} zIndexClass="z-50">
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="mx-auto flex h-full w-full max-w-[600px] flex-col bg-black"
       >
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <GlassDialogTitle className="text-[17px] leading-tight font-semibold tracking-tight">
-              Save to Vault
-            </GlassDialogTitle>
-            <GlassDialogDescription className="mt-0.5 text-[12px] leading-snug opacity-65">
-              Keep private notes, photos, and files.
-            </GlassDialogDescription>
-          </div>
-          <button
-            type="button"
-            aria-label="Close save sheet"
-            onClick={() => onOpenChange(false)}
-            className="inline-flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center rounded-full bg-current/8 transition-colors hover:bg-current/14"
-          >
-            <X className="size-4" aria-hidden="true" />
-          </button>
-        </div>
-
-        {/* Clean 2-option segmented toggle */}
-        <div
-          className="grid grid-cols-2 gap-1 rounded-full bg-current/8 p-1"
-          role="group"
-          aria-label="Vault item type"
+        <header
+          className="shrink-0 border-b border-[#2f3336] bg-black"
+          style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
         >
-          <button
-            type="button"
-            aria-pressed={mode === 'note'}
-            onClick={() => {
-              setMode('note')
-              setError(null)
-            }}
-            className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-full text-[13px] font-medium transition-colors ${
-              mode === 'note'
-                ? 'bg-neutral-950 text-white shadow-xs dark:bg-white dark:text-neutral-950'
-                : 'opacity-70 hover:opacity-100'
-            }`}
-          >
-            <FileText className="size-3.5" aria-hidden="true" />
-            <span>Note</span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === 'photo'}
-            onClick={() => {
-              setMode('photo')
-              setError(null)
-            }}
-            className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-full text-[13px] font-medium transition-colors ${
-              mode === 'photo'
-                ? 'bg-neutral-950 text-white shadow-xs dark:bg-white dark:text-neutral-950'
-                : 'opacity-70 hover:opacity-100'
-            }`}
-          >
-            <ImageIcon className="size-3.5" aria-hidden="true" />
-            <span>Photo / File</span>
-          </button>
-        </div>
+          <div className="flex h-[52px] items-center justify-between gap-2 px-4">
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              className="inline-flex min-h-[44px] items-center px-1 text-[16px] font-normal text-[#e7e9ea] transition-colors hover:text-white"
+            >
+              Cancel
+            </button>
 
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-col gap-2.5 overflow-y-auto">
-          <div className="flex flex-col gap-1">
-            <label htmlFor={titleId} className="text-[12px] font-medium opacity-70">
-              Title
-            </label>
-            <input
-              id={titleId}
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={mode === 'note' ? 'Recipe, memo, or keepsake' : 'Photo or document name'}
-              className="min-h-[42px] w-full rounded-xl border border-current/14 bg-current/[0.04] px-3 text-[14px] outline-none placeholder:opacity-55 focus:border-current/35"
-            />
+            <h2 className="truncate text-[17px] font-bold tracking-tight text-[#e7e9ea]">
+              Save to Vault
+            </h2>
+
+            <button
+              type="submit"
+              disabled={!canSave}
+              className="inline-flex min-h-[34px] items-center justify-center rounded-full bg-[#eff3f4] px-4 text-[14px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-40"
+            >
+              {saving ? 'Saving...' : 'Save'}
+            </button>
           </div>
+        </header>
 
-          {mode === 'note' ? (
-            <div className="flex flex-col gap-1">
-              <label htmlFor={noteId} className="text-[12px] font-medium opacity-70">
-                Note
-              </label>
-              <textarea
-                id={noteId}
-                rows={4}
-                value={noteBody}
-                onChange={(e) => setNoteBody(e.target.value)}
-                placeholder="Write anything you never want to lose..."
-                className="w-full resize-none rounded-xl border border-current/14 bg-current/[0.04] px-3 py-2.5 text-[14px] leading-relaxed outline-none placeholder:opacity-55 focus:border-current/35"
-              />
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2.5">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,.pdf,.txt,.md,.json,.mp3,.mp4"
-                onChange={handleFileChange}
-                className="visually-hidden"
-                id={`${titleId}-file`}
-              />
-              <label
-                htmlFor={`${titleId}-file`}
-                className="flex min-h-[86px] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-current/25 bg-current/[0.03] p-4 text-center transition-colors hover:border-current/45"
-              >
-                <Upload className="size-4 opacity-70" aria-hidden="true" />
-                <span className="text-[13px] font-medium">
-                  {pickedFile ? pickedFile.name : 'Choose a photo or file'}
-                </span>
-                <span className="text-[11px] opacity-65">
-                  {pickedFile
-                    ? `${Math.max(1, Math.round(pickedFile.size / 1024))} KB ready`
-                    : 'Photos, PDFs, or notes up to 5 MB'}
-                </span>
-              </label>
-
-              {previewDataUrl && (
-                <div className="overflow-hidden rounded-xl border border-current/12 bg-current/[0.04]">
-                  <img
-                    src={previewDataUrl}
-                    alt="Selected photo preview"
-                    className="max-h-40 w-full object-cover"
-                  />
-                </div>
-              )}
-            </div>
-          )}
-
-          {saving && (
-            <div
-              role="progressbar"
-              aria-label="Saving item to Vault"
-              className="h-1 w-full overflow-hidden rounded-full bg-current/10"
-            >
-              <div className="forever-progress-bar h-full w-2/5 rounded-full bg-current" />
-            </div>
-          )}
-
-          {error && (
-            <p
-              role="alert"
-              className="rounded-xl bg-rose-500/12 px-3 py-2 text-[12px] font-medium text-rose-600 dark:text-rose-300"
-            >
-              {error}
-            </p>
-          )}
-
-          <button
-            type="submit"
-            disabled={saving}
-            className="mt-1 inline-flex min-h-[44px] w-full items-center justify-center rounded-full bg-neutral-950 px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-white dark:text-neutral-950"
+        {saving && (
+          <div
+            role="progressbar"
+            aria-label="Saving item to Vault"
+            className="h-[2px] w-full shrink-0 overflow-hidden bg-[#2f3336]"
           >
-            {saving ? 'Saving...' : 'Save to Vault'}
-          </button>
-        </form>
-      </GlassDialogContent>
-    </GlassDialog>
+            <div className="forever-progress-bar h-full w-2/5 bg-[#1d9bf0]" />
+          </div>
+        )}
+
+        <div
+          className="forever-scroller min-h-0 flex-1 overflow-y-auto px-4 pt-4"
+          style={{ paddingBottom: 'max(2rem, env(safe-area-inset-bottom, 0px))' }}
+        >
+          <div className="flex flex-col gap-4">
+            {/* 2-option segmented toggle */}
+            <div
+              className="grid grid-cols-2 gap-1 rounded-full border border-[#2f3336] bg-[#16181c] p-1"
+              role="group"
+              aria-label="Vault item type"
+            >
+              <button
+                type="button"
+                aria-pressed={mode === 'note'}
+                onClick={() => {
+                  setMode('note')
+                  setError(null)
+                }}
+                className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-full text-[13.5px] font-semibold transition-colors ${
+                  mode === 'note'
+                    ? 'bg-[#eff3f4] text-black'
+                    : 'text-[#71767b] hover:text-[#e7e9ea]'
+                }`}
+              >
+                <FileText className="size-4" aria-hidden="true" />
+                <span>Note</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === 'photo'}
+                onClick={() => {
+                  setMode('photo')
+                  setError(null)
+                }}
+                className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-full text-[13.5px] font-semibold transition-colors ${
+                  mode === 'photo'
+                    ? 'bg-[#eff3f4] text-black'
+                    : 'text-[#71767b] hover:text-[#e7e9ea]'
+                }`}
+              >
+                <ImageIcon className="size-4" aria-hidden="true" />
+                <span>Photo / File</span>
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={titleId} className="text-[13px] font-medium text-[#71767b]">
+                Title
+              </label>
+              <input
+                id={titleId}
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={mode === 'note' ? 'Recipe, memo, or keepsake' : 'Photo or document name'}
+                className="min-h-[46px] w-full rounded-xl border border-[#2f3336] bg-[#16181c] px-3.5 text-[15px] text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
+              />
+            </div>
+
+            {mode === 'note' ? (
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor={noteId} className="text-[13px] font-medium text-[#71767b]">
+                  Note
+                </label>
+                <textarea
+                  id={noteId}
+                  rows={7}
+                  value={noteBody}
+                  onChange={(e) => setNoteBody(e.target.value)}
+                  placeholder="Write anything you never want to lose..."
+                  className="w-full resize-none rounded-xl border border-[#2f3336] bg-[#16181c] px-3.5 py-3 text-[15px] leading-relaxed text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
+                />
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*,.pdf,.txt,.md,.json,.mp3,.mp4"
+                  onChange={handleFileChange}
+                  className="visually-hidden"
+                  id={`${titleId}-file`}
+                />
+                <label
+                  htmlFor={`${titleId}-file`}
+                  className="flex min-h-[112px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[#2f3336] bg-[#16181c] p-5 text-center transition-colors hover:border-[#71767b]"
+                >
+                  <Upload className="size-5 text-[#1d9bf0]" aria-hidden="true" />
+                  <span className="max-w-full truncate text-[14px] font-semibold text-[#e7e9ea]">
+                    {pickedFile ? pickedFile.name : 'Choose a photo or file'}
+                  </span>
+                  <span className="text-[12px] text-[#71767b]">
+                    {pickedFile
+                      ? `${Math.max(1, Math.round(pickedFile.size / 1024))} KB ready`
+                      : 'Photos, PDFs, or files up to 5 MB'}
+                  </span>
+                </label>
+
+                {previewDataUrl && (
+                  <div className="overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c]">
+                    <img
+                      src={previewDataUrl}
+                      alt="Selected photo preview"
+                      className="max-h-64 w-full object-cover"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {error && (
+              <p role="alert" className="text-[13px] font-medium text-[#f4212e]">
+                {error}
+              </p>
+            )}
+          </div>
+        </div>
+      </form>
+    </OledSheet>
   )
 }

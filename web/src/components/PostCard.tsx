@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Film, Heart, MessageCircle, Play, Share, Zap } from 'lucide-react'
-import { resolveApiUrl } from '@/lib/api'
-import type { BoostAmountCents, FeedPost } from '@/lib/types'
+import { resolveApiUrl, vaultRawHref } from '@/lib/api'
+import type { BoostAmountCents, FeedPostView } from '@/lib/types'
 import { UserAvatar } from './UserAvatar'
 
 export function formatRelativeTime(iso: string): string {
@@ -18,6 +18,46 @@ export function formatCentsUsd(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`
 }
 
+export function resolvePostMediaSrc(raw?: string | null): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (trimmed.startsWith('/api/vault/')) {
+    return vaultRawHref(trimmed)
+  }
+  return resolveApiUrl(trimmed)
+}
+
+export function getPostMediaSources(post: FeedPostView): {
+  videoSrc?: string
+  posterSrc?: string
+  photoSrc?: string
+  isVideo: boolean
+} {
+  const isVaultVideo =
+    Boolean(post.mediaUrl) &&
+    (post.mediaKind === 'video' || Boolean(post.mediaMime?.startsWith('video/')))
+
+  const rawVideo =
+    post.videoUrl ||
+    (post.videoId ? `/api/watch/stream/${encodeURIComponent(post.videoId)}` : undefined) ||
+    (isVaultVideo ? post.mediaUrl : undefined)
+
+  const rawPoster =
+    post.videoPosterUrl ||
+    (post.videoId ? `/api/watch/poster/${encodeURIComponent(post.videoId)}` : undefined) ||
+    (rawVideo ? post.imageUrl || (isVaultVideo ? undefined : post.mediaUrl) : undefined)
+
+  const rawPhoto = rawVideo ? undefined : post.imageUrl || post.mediaUrl
+
+  return {
+    videoSrc: resolvePostMediaSrc(rawVideo),
+    posterSrc: resolvePostMediaSrc(rawPoster),
+    photoSrc: resolvePostMediaSrc(rawPhoto),
+    isVideo: Boolean(rawVideo),
+  }
+}
+
 export const BOOST_OPTIONS: readonly { label: string; cents: BoostAmountCents }[] = [
   { label: '$0.25', cents: 25 },
   { label: '$1', cents: 100 },
@@ -25,14 +65,14 @@ export const BOOST_OPTIONS: readonly { label: string; cents: BoostAmountCents }[
 ]
 
 interface PostCardProps {
-  post: FeedPost
+  post: FeedPostView
   isPlayingVideo?: boolean
   onPlayVideo?: (postId: string) => void
   onOpenPost: (postId: string) => void
   onOpenProfile: (handle: string) => void
   onLike: (postId: string) => Promise<void>
   onBoost?: (postId: string, amountCents: BoostAmountCents) => Promise<void>
-  onShare: (post: FeedPost) => void
+  onShare: (post: FeedPostView) => void
 }
 
 export function PostCard({
@@ -47,10 +87,12 @@ export function PostCard({
 }: PostCardProps) {
   const [boostMenuOpen, setBoostMenuOpen] = useState(false)
   const [boosting, setBoosting] = useState(false)
-  const rawPosterSrc = post.videoPosterUrl || post.mediaUrl
-  const posterSrc = rawPosterSrc ? resolveApiUrl(rawPosterSrc) : undefined
-  const videoSrc = post.videoUrl ? resolveApiUrl(post.videoUrl) : undefined
-  const mediaSrc = post.mediaUrl ? resolveApiUrl(post.mediaUrl) : undefined
+  const [failedPhotoSrc, setFailedPhotoSrc] = useState<string | null>(null)
+  const [failedPosterSrc, setFailedPosterSrc] = useState<string | null>(null)
+
+  const { videoSrc, posterSrc, photoSrc } = getPostMediaSources(post)
+  const showPhoto = Boolean(photoSrc && failedPhotoSrc !== photoSrc)
+  const showPoster = Boolean(posterSrc && failedPosterSrc !== posterSrc)
 
   const handleSelectBoost = async (amountCents: BoostAmountCents) => {
     if (!onBoost || boosting) return
@@ -66,7 +108,7 @@ export function PostCard({
   }
 
   return (
-    <article className="flex items-start gap-3 px-3.5 py-3 transition-colors hover:bg-white/[0.02]">
+    <article className="flex items-start gap-3 bg-black px-4 py-3 transition-colors hover:bg-white/[0.02]">
       <button
         type="button"
         onClick={(e) => {
@@ -80,15 +122,15 @@ export function PostCard({
       </button>
 
       <div className="min-w-0 flex-1">
-        {/* Single-row header: Display Name + @handle + relative time */}
-        <div className="flex min-w-0 items-baseline gap-1.5">
+        {/* Single-line X-style header */}
+        <div className="flex min-w-0 items-center gap-1 leading-tight">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation()
               onOpenProfile(post.authorHandle)
             }}
-            className="truncate text-[14px] font-semibold tracking-tight text-[#f5f5f7] hover:underline"
+            className="max-w-[46%] shrink-0 truncate text-[15px] font-bold tracking-tight text-[#e7e9ea] hover:underline"
           >
             {post.authorName}
           </button>
@@ -98,29 +140,41 @@ export function PostCard({
               e.stopPropagation()
               onOpenProfile(post.authorHandle)
             }}
-            className="truncate text-[13px] text-[#8e8e98] hover:text-white/80"
+            className="min-w-0 shrink truncate text-[14px] text-[#71767b] hover:text-[#e7e9ea]"
           >
             {post.authorHandle}
           </button>
-          <span className="shrink-0 text-[12px] text-[#8e8e98]">
+          <span className="shrink-0 text-[14px] text-[#71767b]">
             · {formatRelativeTime(post.createdAt)}
           </span>
+          {post.sourceLabel && (
+            <span className="ml-0.5 shrink-0 rounded-md border border-[#2f3336] bg-[#16181c] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[#71767b]">
+              {post.sourceLabel}
+            </span>
+          )}
         </div>
 
-        {/* Clickable post body -> opens PostThreadView */}
+        {/* Clickable subject + body */}
         <button
           type="button"
           onClick={() => onOpenPost(post.id)}
           className="mt-1 block w-full text-left focus-visible:rounded-md"
         >
-          <p className="whitespace-pre-wrap text-[15px] leading-[1.42] text-[#f5f5f7]">
-            {post.body}
-          </p>
+          {post.subject && (
+            <p className="mb-1 break-words text-[15px] leading-snug font-bold text-[#e7e9ea]">
+              {post.subject}
+            </p>
+          )}
+          {post.body && (
+            <p className="whitespace-pre-line break-words text-[15px] leading-[1.42] text-[#e7e9ea]">
+              {post.body}
+            </p>
+          )}
         </button>
 
-        {/* Inline playable video frame OR photo attachment */}
+        {/* Inline playable video OR photo attachment */}
         {videoSrc ? (
-          <div className="mt-2.5 overflow-hidden rounded-2xl border border-white/10 bg-[#0b0b0c]">
+          <div className="mt-2.5 overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c]">
             {isPlayingVideo ? (
               <div className="relative aspect-video w-full bg-black">
                 <video
@@ -129,7 +183,7 @@ export function PostCard({
                   autoPlay
                   playsInline
                   preload="metadata"
-                  poster={posterSrc}
+                  poster={showPoster ? posterSrc : undefined}
                   src={videoSrc}
                   className="h-full w-full object-contain"
                 >
@@ -144,18 +198,19 @@ export function PostCard({
                   onPlayVideo?.(post.id)
                 }}
                 aria-label={`Play ${post.videoTitle || 'video'}`}
-                className="group relative block aspect-video w-full overflow-hidden bg-[#0b0b0c] text-left"
+                className="group relative block aspect-video w-full overflow-hidden bg-[#16181c] text-left"
               >
-                {posterSrc ? (
+                {showPoster ? (
                   <img
                     src={posterSrc}
                     alt={post.videoTitle || `Video by ${post.authorName}`}
                     loading="lazy"
+                    onError={() => setFailedPosterSrc(posterSrc ?? null)}
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                   />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-[#121214]">
-                    <Film className="size-7 text-white/30" aria-hidden="true" />
+                  <div className="flex h-full w-full items-center justify-center bg-[#16181c]">
+                    <Film className="size-8 text-[#71767b]" aria-hidden="true" />
                   </div>
                 )}
 
@@ -166,18 +221,18 @@ export function PostCard({
 
                 <span
                   aria-hidden="true"
-                  className="absolute inset-0 m-auto flex size-12 items-center justify-center rounded-full bg-black/70 text-white ring-1 ring-white/25 backdrop-blur-md transition-transform group-hover:scale-105"
+                  className="absolute inset-0 m-auto flex size-12 items-center justify-center rounded-full bg-black/75 text-white ring-1 ring-white/25 transition-transform group-hover:scale-105"
                 >
                   <Play className="ml-0.5 size-5 fill-current" />
                 </span>
 
                 {(post.videoTitle || post.videoArtist) && (
                   <div className="pointer-events-none absolute right-14 bottom-2.5 left-3 min-w-0">
-                    <p className="truncate text-[12px] font-semibold text-white drop-shadow-xs">
+                    <p className="truncate text-[12.5px] font-semibold text-white">
                       {post.videoTitle || post.videoArtist}
                     </p>
                     {post.videoArtist && post.videoTitle && (
-                      <p className="truncate text-[11px] text-white/75">
+                      <p className="truncate text-[11.5px] text-white/75">
                         {post.videoArtist}
                         {post.videoResolution ? ` · ${post.videoResolution}` : ''}
                       </p>
@@ -186,30 +241,31 @@ export function PostCard({
                 )}
 
                 {post.videoDuration && (
-                  <span className="absolute right-2.5 bottom-2.5 rounded-md bg-black/80 px-1.5 py-0.5 text-[11px] font-medium text-white tabular-nums ring-1 ring-white/10">
+                  <span className="absolute right-2.5 bottom-2.5 rounded-md bg-black/85 px-1.5 py-0.5 text-[11px] font-semibold text-white tabular-nums">
                     {post.videoDuration}
                   </span>
                 )}
               </button>
             )}
           </div>
-        ) : mediaSrc ? (
+        ) : showPhoto && photoSrc ? (
           <button
             type="button"
             onClick={() => onOpenPost(post.id)}
-            className="mt-2.5 block w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0b0b0c]"
+            className="mt-2.5 block w-full overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c]"
           >
             <img
-              src={mediaSrc}
-              alt={`Attachment shared by ${post.authorName}`}
+              src={photoSrc}
+              alt={post.subject || `Photo by ${post.authorName}`}
               loading="lazy"
-              className="aspect-video w-full object-cover"
+              onError={() => setFailedPhotoSrc(photoSrc)}
+              className="max-h-[420px] w-full object-cover"
             />
           </button>
         ) : null}
 
-        {/* Clean native action row: Reply, Like, Boost, Share */}
-        <div className="mt-1.5 flex flex-wrap items-center gap-3.5">
+        {/* Evenly spaced X-style bottom action row */}
+        <div className="mt-2 flex max-w-[380px] items-center justify-between pr-2">
           <button
             type="button"
             onClick={(e) => {
@@ -217,9 +273,9 @@ export function PostCard({
               onOpenPost(post.id)
             }}
             aria-label={`Reply to ${post.authorName}, ${post.commentsCount} replies`}
-            className="-ml-2 inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-2 text-[12px] font-medium text-[#8e8e98] tabular-nums transition-colors hover:bg-white/[0.06] hover:text-white"
+            className="-ml-2 inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-2 text-[13px] text-[#71767b] tabular-nums transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
           >
-            <MessageCircle className="size-[15px]" aria-hidden="true" />
+            <MessageCircle className="size-[17px]" aria-hidden="true" />
             <span>{post.commentsCount}</span>
           </button>
 
@@ -235,20 +291,20 @@ export function PostCard({
                 ? `Unlike post by ${post.authorName}`
                 : `Like post by ${post.authorName}`
             }
-            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-2 text-[12px] font-medium tabular-nums transition-colors ${
+            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-2 text-[13px] tabular-nums transition-colors ${
               post.likedByMe
-                ? 'text-rose-400'
-                : 'text-[#8e8e98] hover:bg-white/[0.06] hover:text-white'
+                ? 'text-[#f91880]'
+                : 'text-[#71767b] hover:bg-[#f91880]/10 hover:text-[#f91880]'
             }`}
           >
             <Heart
-              className={`size-[15px] ${post.likedByMe ? 'fill-current' : ''}`}
+              className={`size-[17px] ${post.likedByMe ? 'fill-current' : ''}`}
               aria-hidden="true"
             />
             <span>{post.likesCount}</span>
           </button>
 
-          {!post.isOwnPost && onBoost && (
+          {!post.isOwnPost && onBoost ? (
             <div className="relative inline-flex items-center">
               <button
                 type="button"
@@ -258,14 +314,14 @@ export function PostCard({
                   e.stopPropagation()
                   setBoostMenuOpen((prev) => !prev)
                 }}
-                className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-2 text-[12px] font-medium tabular-nums transition-colors ${
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-2 text-[13px] tabular-nums transition-colors ${
                   post.boostedCents > 0 || boostMenuOpen
-                    ? 'text-amber-300 hover:bg-amber-400/10'
-                    : 'text-[#8e8e98] hover:bg-white/[0.06] hover:text-white'
+                    ? 'text-amber-400 hover:bg-amber-400/10'
+                    : 'text-[#71767b] hover:bg-amber-400/10 hover:text-amber-400'
                 }`}
               >
                 <Zap
-                  className={`size-[15px] ${post.boostedCents > 0 ? 'fill-current' : ''}`}
+                  className={`size-[17px] ${post.boostedCents > 0 ? 'fill-current' : ''}`}
                   aria-hidden="true"
                 />
                 {post.boostedCents > 0 && <span>{formatCentsUsd(post.boostedCents)}</span>}
@@ -276,7 +332,7 @@ export function PostCard({
                   role="group"
                   aria-label="Boost amount"
                   onClick={(e) => e.stopPropagation()}
-                  className="ml-1 inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-[#121214]/98 p-0.5 shadow-lg"
+                  className="absolute right-0 bottom-full z-20 mb-1.5 inline-flex items-center gap-1 rounded-full border border-[#2f3336] bg-[#16181c] p-1 shadow-xl"
                 >
                   {BOOST_OPTIONS.map((opt) => (
                     <button
@@ -284,7 +340,7 @@ export function PostCard({
                       type="button"
                       disabled={boosting}
                       onClick={() => void handleSelectBoost(opt.cents)}
-                      className="rounded-full px-2 py-1 text-[11px] font-semibold text-white tabular-nums transition-colors hover:bg-white hover:text-black disabled:opacity-45"
+                      className="rounded-full px-2.5 py-1 text-[12px] font-bold text-[#e7e9ea] tabular-nums transition-colors hover:bg-[#eff3f4] hover:text-black disabled:opacity-45"
                     >
                       {opt.label}
                     </button>
@@ -292,12 +348,17 @@ export function PostCard({
                 </div>
               )}
             </div>
-          )}
-
-          {post.isOwnPost && post.boostedCents > 0 && (
-            <span className="inline-flex min-h-[34px] items-center gap-1 px-1.5 text-[12px] font-medium text-amber-300 tabular-nums">
-              <Zap className="size-[14px] fill-current" aria-hidden="true" />
-              <span>{formatCentsUsd(post.boostedCents)}</span>
+          ) : (
+            <span
+              className={`inline-flex min-h-[34px] items-center gap-1 px-2 text-[13px] tabular-nums ${
+                post.boostedCents > 0 ? 'text-amber-400' : 'text-[#71767b]/40'
+              }`}
+            >
+              <Zap
+                className={`size-[17px] ${post.boostedCents > 0 ? 'fill-current' : ''}`}
+                aria-hidden="true"
+              />
+              {post.boostedCents > 0 && <span>{formatCentsUsd(post.boostedCents)}</span>}
             </span>
           )}
 
@@ -308,9 +369,9 @@ export function PostCard({
               onShare(post)
             }}
             aria-label={`Share post by ${post.authorName}`}
-            className="inline-flex min-h-[34px] items-center gap-1 rounded-full px-2 text-[12px] font-medium text-[#8e8e98] transition-colors hover:bg-white/[0.06] hover:text-white"
+            className="inline-flex min-h-[34px] items-center rounded-full px-2 text-[#71767b] transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
           >
-            <Share className="size-[15px]" aria-hidden="true" />
+            <Share className="size-[17px]" aria-hidden="true" />
           </button>
         </div>
       </div>
