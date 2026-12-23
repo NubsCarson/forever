@@ -1,48 +1,40 @@
 import crypto from "node:crypto";
 import type {
-  ApplePayReceipt,
-  ApplePayRequest,
   BillingUsageResponse,
   CreditPackId,
   ExtraCreditPack,
-  ExtraCreditsDebitResult,
-  MonthlySubscriberPoolSummary,
   PlanId,
   StewardAuditEntry,
+  StripeCheckoutResponse,
   StripeWebhookResponse,
   SubscriptionPlan,
   SubscriptionStatus,
-  TopUpReceipt,
-  TopUpRequest,
 } from "../shared/types.js";
-import { PLAN_POLICY_CAPS, StewardPolicyEngine } from "./steward.js";
 import { SOL_PER_MIB } from "./relayer.js";
+import { PLAN_POLICY_CAPS, StewardPolicyEngine } from "./steward.js";
 
 /**
  * Prepaid-Only Monthly Subscriptions + Unified Usage % + Extra Usage Credits Engine.
  *
  * Economics invariants (zero fronted costs, positive margin at 100% utilization):
  * - New users start inactive (0 free writes); reading/browsing is free read-only.
- * - Monthly passes and Extra Usage packs are 100% prepaid via Apple Pay before unlocking writes.
+ * - Subscriptions and Extra Usage packs are created via Stripe Checkout (Card + Apple Pay)
+ *   and credited strictly on verified Stripe HMAC webhook events.
  * - Overage draws $0.05 per save + $0.50 per MB from prepaid Extra Usage credits; never negative.
- * - Steward hard lamport caps stay <= 65% of prepaid net revenue after 30% Apple fee.
+ * - Steward hard lamport caps stay <= 65% of prepaid net revenue after platform fees.
  */
 
-export const LAMPORTS_PER_EXTRA_CENT = 30_000; // $5 (500 cents) -> 15,000,000 lamports (<= 65% of net)
-export const OVERAGE_CENTS_PER_SAVE = 5; // $0.05 per overage save
-export const OVERAGE_CENTS_PER_MB = 50; // $0.50 per overage MB
-export const PLATFORM_NET_REVENUE_RATIO = 0.7; // After 30% platform/store fee
-export const CREATOR_POOL_SHARE_RATIO = 0.25; // 25% of prepaid monthly net revenue
-export const LOCAL_DRY_RUN_BASELINE_COHORT_SUBSCRIBERS = 48;
-export const LOCAL_DRY_RUN_BASELINE_NET_REVENUE_CENTS =
-  30 * Math.floor(499 * PLATFORM_NET_REVENUE_RATIO) +
-  14 * Math.floor(999 * PLATFORM_NET_REVENUE_RATIO) +
-  4 * Math.floor(1999 * PLATFORM_NET_REVENUE_RATIO); // 25,852 cents ($258.52 net -> $64.63 pool)
+export const LAMPORTS_PER_EXTRA_CENT = 30_000;
+export const OVERAGE_CENTS_PER_SAVE = 5;
+export const OVERAGE_CENTS_PER_MB = 50;
+export const PLATFORM_NET_REVENUE_RATIO = 0.7;
+export const CREATOR_POOL_SHARE_RATIO = 0.25;
+export const STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300;
 
 export const SUBSCRIPTION_REQUIRED_MESSAGE =
-  "Active monthly pass required. Subscribe with Apple Pay to start saving permanently.";
+  "Active monthly pass required. Subscribe via Stripe Checkout to start saving permanently.";
 export const PLAN_LIMIT_REACHED_MESSAGE =
-  "Monthly usage reached 100%. Buy Extra Usage credits or upgrade your monthly plan to keep going.";
+  "Monthly usage reached 100%. Add Extra Usage credits or upgrade your monthly plan to keep going.";
 
 export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
   {
@@ -172,14 +164,6 @@ export function computeOverageCents(savesCost: number, mediaBytesCost: number): 
   );
 }
 
-export type SaveQuotaCheckResult =
-  | { ok: true; usesExtraCredits: boolean; overageCents: number }
-  | { ok: false; code: "no-active-subscription" | "plan-quota-exceeded"; reason: string };
-
-export type DmQuotaCheckResult =
-  | { ok: true }
-  | { ok: false; code: "no-active-subscription" | "plan-quota-exceeded"; reason: string };
-
 interface UserBillingState {
   userId: string;
   subscriptionStatus: SubscriptionStatus;
@@ -191,16 +175,23 @@ interface UserBillingState {
   extraCreditsCents: number;
   extraCreditsUsedCents: number;
   autoUseExtraCredits: boolean;
-  receipts: ApplePayReceipt[];
-  topUpReceipts: TopUpReceipt[];
 }
 
-export const STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300; // 5-minute replay tolerance
+export interface StripeWebhookEventPayload {
+  id: string;
+  type: string;
+  data?: {
+    object?: Record<string, unknown>;
+  };
+}
 
-export interface StripeSignatureVerifyResult {
-  valid: boolean;
-  timestampSeconds?: number;
-  error?: string;
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -212,7 +203,7 @@ export function verifyStripeWebhookSignature(
   signatureHeader: string | undefined,
   webhookSecret: string,
   options?: { nowSeconds?: number; toleranceSeconds?: number },
-): StripeSignatureVerifyResult {
+): { valid: boolean; timestampSeconds?: number; error?: string } {
   if (!webhookSecret || webhookSecret.trim().length === 0) {
     return { valid: false, error: "Stripe webhook secret is not configured" };
   }
@@ -270,24 +261,6 @@ export function verifyStripeWebhookSignature(
   return { valid: false, error: "Invalid Stripe webhook signature" };
 }
 
-export interface StripeWebhookEventPayload {
-  id: string;
-  type: string;
-  data?: {
-    object?: Record<string, unknown>;
-  };
-}
-
-interface ProcessedStripeEventRecord {
-  eventId: string;
-  eventType: string;
-  userId?: string;
-  planId?: PlanId | null;
-  creditPackId?: CreditPackId | null;
-  ignored?: boolean;
-  processedAt: string;
-}
-
 function extractStripeMetadata(eventObj: Record<string, unknown> | undefined): Record<string, string> {
   if (!eventObj || typeof eventObj !== "object") return {};
 
@@ -320,13 +293,22 @@ function extractStripeMetadata(eventObj: Record<string, unknown> | undefined): R
 
 export class BillingEngine {
   private readonly states = new Map<string, UserBillingState>();
-  private readonly processedStripeEvents = new Map<string, ProcessedStripeEventRecord>();
+  private readonly processedStripeEvents = new Map<
+    string,
+    {
+      eventId: string;
+      eventType: string;
+      userId?: string;
+      planId?: PlanId | null;
+      creditPackId?: CreditPackId | null;
+      ignored?: boolean;
+      processedAt: string;
+    }
+  >();
   private readonly steward: StewardPolicyEngine;
-  private readonly mode: string;
 
-  constructor(steward: StewardPolicyEngine, options?: { mode?: string }) {
+  constructor(steward: StewardPolicyEngine) {
     this.steward = steward;
-    this.mode = (options?.mode || "local-dry-run").trim() || "local-dry-run";
   }
 
   public getPlansResponse() {
@@ -346,9 +328,6 @@ export class BillingEngine {
   public initializeUser(userId: string, planId: PlanId | null = null): BillingUsageResponse {
     if (!this.states.has(userId)) {
       const isActive = planId !== null && PLAN_MAP.has(planId);
-      const renews = isActive
-        ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
-        : "";
       this.states.set(userId, {
         userId,
         subscriptionStatus: isActive ? "active" : "inactive",
@@ -356,23 +335,24 @@ export class BillingEngine {
         savesUsed: 0,
         mediaBytesUsed: 0,
         dmsUsed: 0,
-        renewsAt: renews,
+        renewsAt: isActive ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() : "",
         extraCreditsCents: 0,
         extraCreditsUsedCents: 0,
         autoUseExtraCredits: true,
-        receipts: [],
-        topUpReceipts: [],
       });
     }
     return this.getUsage(userId);
   }
 
-  public getUsage(userId: string): BillingUsageResponse {
-    const state = this.states.get(userId);
-    if (!state) {
-      return this.initializeUser(userId, null);
+  private getOrCreateState(userId: string): UserBillingState {
+    if (!this.states.has(userId)) {
+      this.initializeUser(userId, null);
     }
+    return this.states.get(userId)!;
+  }
 
+  public getUsage(userId: string): BillingUsageResponse {
+    const state = this.getOrCreateState(userId);
     const extraCreditsCents = Math.max(0, Math.round(state.extraCreditsCents));
     const extraCreditsUsedCents = Math.max(0, Math.round(state.extraCreditsUsedCents));
     const extraCreditsUsd = Number((extraCreditsCents / 100).toFixed(2));
@@ -459,7 +439,9 @@ export class BillingEngine {
     userId: string,
     savesCost: number,
     mediaBytesCost: number,
-  ): SaveQuotaCheckResult {
+  ):
+    | { ok: true; usesExtraCredits: boolean; overageCents: number }
+    | { ok: false; code: "no-active-subscription" | "plan-quota-exceeded"; reason: string } {
     const usage = this.getUsage(userId);
     if (!usage.isSubscribed || usage.subscriptionStatus !== "active") {
       return {
@@ -490,7 +472,11 @@ export class BillingEngine {
     };
   }
 
-  public checkQuotaForDm(userId: string): DmQuotaCheckResult {
+  public checkQuotaForDm(
+    userId: string,
+  ):
+    | { ok: true }
+    | { ok: false; code: "no-active-subscription" | "plan-quota-exceeded"; reason: string } {
     const usage = this.getUsage(userId);
     if (!usage.isSubscribed || usage.subscriptionStatus !== "active") {
       return {
@@ -517,10 +503,7 @@ export class BillingEngine {
     savesCost: number,
     mediaBytesCost: number,
   ): BillingUsageResponse {
-    if (!this.states.has(userId)) {
-      this.initializeUser(userId, null);
-    }
-    const active = this.states.get(userId)!;
+    const active = this.getOrCreateState(userId);
     if (active.subscriptionStatus !== "active" || !active.planId) {
       throw new Error("Fail-closed: cannot consume credits without active subscription");
     }
@@ -546,10 +529,7 @@ export class BillingEngine {
   }
 
   public consumeDmCredit(userId: string): BillingUsageResponse {
-    if (!this.states.has(userId)) {
-      this.initializeUser(userId, null);
-    }
-    const active = this.states.get(userId)!;
+    const active = this.getOrCreateState(userId);
     if (active.subscriptionStatus !== "active" || !active.planId) {
       throw new Error("Fail-closed: cannot send messages without active subscription");
     }
@@ -558,10 +538,7 @@ export class BillingEngine {
   }
 
   public setAutoUseExtraCredits(userId: string, enabled: boolean): BillingUsageResponse {
-    if (!this.states.has(userId)) {
-      this.initializeUser(userId, null);
-    }
-    const state = this.states.get(userId)!;
+    const state = this.getOrCreateState(userId);
     state.autoUseExtraCredits = Boolean(enabled);
     return this.getUsage(userId);
   }
@@ -573,15 +550,21 @@ export class BillingEngine {
 
   public getExtraCreditsCents(userId: string): number {
     const state = this.states.get(userId);
-    if (!state) return 0;
-    return Math.max(0, Math.round(state.extraCreditsCents));
+    return state ? Math.max(0, Math.round(state.extraCreditsCents)) : 0;
   }
 
   public debitExtraCredits(
     userId: string,
     amountCents: number,
-    reason: string,
-  ): ExtraCreditsDebitResult {
+  ):
+    | { ok: true; usage: BillingUsageResponse }
+    | {
+        ok: false;
+        statusCode: 402;
+        error: string;
+        requiredCents: number;
+        availableCents: number;
+      } {
     const availableCents = this.getExtraCreditsCents(userId);
     if (!Number.isFinite(amountCents) || amountCents <= 0 || !Number.isInteger(amountCents)) {
       const requiredCents = Number.isFinite(amountCents) ? Math.max(0, Math.round(amountCents)) : 0;
@@ -604,18 +587,10 @@ export class BillingEngine {
       };
     }
 
-    if (!this.states.has(userId)) {
-      this.initializeUser(userId, null);
-    }
-    const state = this.states.get(userId)!;
+    const state = this.getOrCreateState(userId);
     state.extraCreditsCents = Math.max(0, state.extraCreditsCents - amountCents);
     state.extraCreditsUsedCents += amountCents;
-    void reason;
-
-    return {
-      ok: true,
-      usage: this.getUsage(userId),
-    };
+    return { ok: true, usage: this.getUsage(userId) };
   }
 
   public creditExtraCredits(
@@ -630,10 +605,7 @@ export class BillingEngine {
     if (creditCents <= 0) {
       return this.getUsage(userId);
     }
-    if (!this.states.has(userId)) {
-      this.initializeUser(userId, null);
-    }
-    const state = this.states.get(userId)!;
+    const state = this.getOrCreateState(userId);
     state.extraCreditsCents += creditCents;
 
     const extraCapLamports = creditCents * LAMPORTS_PER_EXTRA_CENT;
@@ -649,169 +621,204 @@ export class BillingEngine {
     return this.getUsage(userId);
   }
 
-  public getMonthlySubscriberPoolCents(): MonthlySubscriberPoolSummary {
-    let realActiveSubscribers = 0;
-    let realNetRevenueCents = 0;
+  public getMonthlySubscriberPoolCents(): {
+    activeSubscribers: number;
+    monthlyNetRevenueCents: number;
+    creatorPoolCents: number;
+  } {
+    let activeSubscribers = 0;
+    let monthlyNetRevenueCents = 0;
 
     for (const state of this.states.values()) {
       if (state.subscriptionStatus !== "active" || !state.planId) continue;
       const plan = PLAN_MAP.get(state.planId);
       if (!plan) continue;
-      realActiveSubscribers += 1;
+      activeSubscribers += 1;
       const grossCents = Math.round(plan.priceMonthlyUsd * 100);
-      realNetRevenueCents += Math.floor(grossCents * PLATFORM_NET_REVENUE_RATIO);
+      monthlyNetRevenueCents += Math.floor(grossCents * PLATFORM_NET_REVENUE_RATIO);
     }
-
-    const useBaselineCohort = this.mode === "local-dry-run";
-    const activeSubscribers =
-      realActiveSubscribers + (useBaselineCohort ? LOCAL_DRY_RUN_BASELINE_COHORT_SUBSCRIBERS : 0);
-    const monthlyNetRevenueCents =
-      realNetRevenueCents + (useBaselineCohort ? LOCAL_DRY_RUN_BASELINE_NET_REVENUE_CENTS : 0);
-    const creatorPoolCents = Math.floor(monthlyNetRevenueCents * CREATOR_POOL_SHARE_RATIO);
 
     return {
       activeSubscribers,
       monthlyNetRevenueCents,
-      creatorPoolCents,
+      creatorPoolCents: Math.floor(monthlyNetRevenueCents * CREATOR_POOL_SHARE_RATIO),
     };
   }
 
-  public processApplePay(
+  private activatePlanInternal(
     userId: string,
-    req: ApplePayRequest,
-  ):
-    | { ok: true; receipt: ApplePayReceipt; usage: BillingUsageResponse; auditEntry: StewardAuditEntry }
-    | { ok: false; error: string } {
-    const plan = getPlanById(req.planId);
-    if (!plan) {
-      return { ok: false, error: "Invalid planId (expected forever, plus, or pro)" };
-    }
-
-    const token = typeof req.applePayToken === "string" ? req.applePayToken.trim() : "";
-    if (token.length < 8) {
-      return { ok: false, error: "Missing or invalid Apple Pay payment token" };
-    }
-    if (req.biometricVerified === false) {
-      return { ok: false, error: "Face ID or Touch ID verification is required to complete Apple Pay" };
-    }
-
-    const cardLast4 =
-      typeof req.cardLast4 === "string" && /^\d{4}$/.test(req.cardLast4.trim())
-        ? req.cardLast4.trim()
-        : "4242";
-
-    if (!this.states.has(userId)) {
-      this.initializeUser(userId, null);
-    }
-    const state = this.states.get(userId)!;
+    plan: SubscriptionPlan,
+    auditReason: string,
+  ): StewardAuditEntry {
+    const state = this.getOrCreateState(userId);
     const prevPlan = state.planId || "inactive";
     state.subscriptionStatus = "active";
     state.planId = plan.id;
-    // Reset monthly plan usage to 0% while preserving prepaid Extra Usage credits
     state.savesUsed = 0;
     state.mediaBytesUsed = 0;
     state.dmsUsed = 0;
     state.renewsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
-    const receipt: ApplePayReceipt = {
-      receiptId: `apay_${crypto.randomBytes(8).toString("hex")}`,
-      planId: plan.id,
-      planName: plan.name,
-      amountUsd: plan.priceMonthlyUsd,
-      amountDisplay: plan.priceDisplay,
-      cardLabel: `Apple Pay (•••• ${cardLast4})`,
-      biometricVerified: true,
-      paymentMethod: "Apple Pay",
-      processedAt: new Date().toISOString(),
-      mode: "local-simulated",
-    };
-    state.receipts.unshift(receipt);
-
-    const preservedExtraCapLamports = Math.max(0, state.extraCreditsCents) * LAMPORTS_PER_EXTRA_CENT;
-    const auditEntry = this.steward.updatePolicyForPlan(
+    const preservedExtraCapLamports =
+      Math.max(0, state.extraCreditsCents) * LAMPORTS_PER_EXTRA_CENT;
+    return this.steward.updatePolicyForPlan(
       userId,
       plan.id,
-      `Apple Pay monthly plan ${prevPlan} -> ${plan.id} (${plan.priceDisplay}); reset monthly usage to 0% (${plan.savesPerMonth} saves, ${plan.mediaLabel})`,
+      `${auditReason} (${prevPlan} -> ${plan.id}, ${plan.priceDisplay})`,
       preservedExtraCapLamports,
     );
-
-    return {
-      ok: true,
-      receipt,
-      usage: this.getUsage(userId),
-      auditEntry,
-    };
   }
 
-  public processExtraCreditsTopUp(
+  private addCreditPackInternal(
     userId: string,
-    req: TopUpRequest,
-  ):
-    | { ok: true; receipt: TopUpReceipt; usage: BillingUsageResponse; auditEntry: StewardAuditEntry }
-    | { ok: false; error: string } {
-    const pack = getCreditPackById(req.packId);
-    if (!pack) {
-      return { ok: false, error: "Invalid packId (expected credits_5, credits_10, or credits_25)" };
-    }
-
-    const token = typeof req.applePayToken === "string" ? req.applePayToken.trim() : "";
-    if (token.length < 8) {
-      return { ok: false, error: "Missing or invalid Apple Pay payment token" };
-    }
-    if (req.biometricVerified === false) {
-      return { ok: false, error: "Face ID or Touch ID verification is required to complete Apple Pay" };
-    }
-
-    const cardLast4 =
-      typeof req.cardLast4 === "string" && /^\d{4}$/.test(req.cardLast4.trim())
-        ? req.cardLast4.trim()
-        : "4242";
-
-    if (!this.states.has(userId)) {
-      this.initializeUser(userId, null);
-    }
-    const state = this.states.get(userId)!;
+    pack: ExtraCreditPack,
+    auditReason: string,
+  ): StewardAuditEntry {
+    const state = this.getOrCreateState(userId);
     state.extraCreditsCents += pack.amountCents;
-
     const extraCapLamports = pack.amountCents * LAMPORTS_PER_EXTRA_CENT;
-    const receipt: TopUpReceipt = {
-      receiptId: `topup_${crypto.randomBytes(8).toString("hex")}`,
-      packId: pack.id,
-      packName: pack.name,
-      amountUsd: pack.amountUsd,
-      amountDisplay: formatUsdCents(pack.amountCents),
-      cardLabel: `Apple Pay (•••• ${cardLast4})`,
-      biometricVerified: true,
-      paymentMethod: "Apple Pay",
-      processedAt: new Date().toISOString(),
-      mode: "local-simulated",
-    };
-    state.topUpReceipts.unshift(receipt);
-
-    const auditEntry = this.steward.addExtraCreditsCap(
+    return this.steward.addExtraCreditsCap(
       userId,
       extraCapLamports,
-      `Prepaid Apple Pay Extra Usage top-up ${pack.name} (${receipt.amountDisplay}); increased Steward cap by ${extraCapLamports} lamports`,
+      `${auditReason} (${pack.name}, ${formatUsdCents(pack.amountCents)}); increased Steward cap by ${extraCapLamports} lamports`,
     );
+  }
 
-    return {
-      ok: true,
-      receipt,
-      usage: this.getUsage(userId),
-      auditEntry,
-    };
+  /**
+   * Creates a real Stripe Checkout Session (supporting Card and Apple Pay natively via Stripe).
+   * Never credits the account directly; credits apply only on verified Stripe webhook events.
+   */
+  public async createStripeCheckoutSession(
+    userId: string,
+    input: {
+      planId?: string;
+      packId?: string;
+      successUrl: string;
+      cancelUrl: string;
+    },
+    stripeSecretKey: string,
+  ): Promise<StripeCheckoutResponse | { ok: false; statusCode: number; error: string }> {
+    const secret = stripeSecretKey.trim();
+    if (!secret) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: "Billing not configured. Set STRIPE_SECRET_KEY to enable Stripe Checkout.",
+      };
+    }
+
+    const plan = input.planId ? getPlanById(input.planId) : null;
+    const pack = input.packId ? getCreditPackById(input.packId) : null;
+    if ((plan && pack) || (!plan && !pack)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: "Provide exactly one valid planId (forever, plus, pro) or packId (credits_5, credits_10, credits_25).",
+      };
+    }
+
+    if (!isSafeHttpUrl(input.successUrl) || !isSafeHttpUrl(input.cancelUrl)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: "Invalid successUrl or cancelUrl (expected http or https URL).",
+      };
+    }
+
+    const form = new URLSearchParams();
+    form.set("client_reference_id", userId);
+    form.set("success_url", input.successUrl);
+    form.set("cancel_url", input.cancelUrl);
+    form.set("metadata[userId]", userId);
+
+    if (plan) {
+      form.set("mode", "subscription");
+      form.set("line_items[0][quantity]", "1");
+      form.set("line_items[0][price_data][currency]", "usd");
+      form.set("line_items[0][price_data][unit_amount]", String(Math.round(plan.priceMonthlyUsd * 100)));
+      form.set("line_items[0][price_data][recurring][interval]", "month");
+      form.set("line_items[0][price_data][product_data][name]", `Forever - ${plan.name}`);
+      form.set("metadata[planId]", plan.id);
+      form.set("subscription_data[metadata][userId]", userId);
+      form.set("subscription_data[metadata][planId]", plan.id);
+    } else if (pack) {
+      form.set("mode", "payment");
+      form.set("line_items[0][quantity]", "1");
+      form.set("line_items[0][price_data][currency]", "usd");
+      form.set("line_items[0][price_data][unit_amount]", String(pack.amountCents));
+      form.set("line_items[0][price_data][product_data][name]", `Forever - ${pack.name}`);
+      form.set("metadata[creditPackId]", pack.id);
+    }
+
+    try {
+      const res = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: form.toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        id?: string;
+        url?: string;
+        error?: { message?: string };
+      } | null;
+
+      if (!res.ok || !data?.id || !data?.url) {
+        return {
+          ok: false,
+          statusCode: 502,
+          error: data?.error?.message || `Stripe Checkout failed (HTTP ${res.status})`,
+        };
+      }
+
+      return { ok: true, sessionId: data.id, url: data.url };
+    } catch (err) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: `Stripe Checkout unreachable: ${err instanceof Error ? err.message : "network error"}`,
+      };
+    }
+  }
+
+  /**
+   * Explicit automated-test-only helper (strictly gated behind FOREVER_ALLOW_LOCAL_TEST_BILLING=true).
+   */
+  public applyLocalTestBilling(
+    userId: string,
+    input: { planId?: string; packId?: string },
+  ):
+    | { ok: true; usage: BillingUsageResponse; auditEntry: StewardAuditEntry }
+    | { ok: false; error: string } {
+    if (input.planId) {
+      const plan = getPlanById(input.planId);
+      if (!plan) {
+        return { ok: false, error: "Invalid planId (expected forever, plus, or pro)" };
+      }
+      const auditEntry = this.activatePlanInternal(userId, plan, "Local test billing plan activation");
+      return { ok: true, usage: this.getUsage(userId), auditEntry };
+    }
+    if (input.packId) {
+      const pack = getCreditPackById(input.packId);
+      if (!pack) {
+        return { ok: false, error: "Invalid packId (expected credits_5, credits_10, or credits_25)" };
+      }
+      const auditEntry = this.addCreditPackInternal(userId, pack, "Local test billing Extra Usage top-up");
+      return { ok: true, usage: this.getUsage(userId), auditEntry };
+    }
+    return { ok: false, error: "Expected planId or packId" };
   }
 
   /**
    * Idempotently processes verified Stripe webhook events (`checkout.session.completed`
-   * and `invoice.paid`). Deduplicates strictly by `event.id` so webhook retries never
-   * double-credit Extra Usage packs or duplicate Steward policy cap updates.
+   * and `invoice.paid`), deduplicating strictly by `event.id`.
    */
   public processStripeWebhookEvent(
     event: StripeWebhookEventPayload,
-  ):
-    | StripeWebhookResponse
-    | { ok: false; statusCode: number; error: string } {
+  ): StripeWebhookResponse | { ok: false; statusCode: number; error: string } {
     const eventId = typeof event.id === "string" ? event.id.trim() : "";
     const eventType = typeof event.type === "string" ? event.type.trim() : "";
     if (!eventId || !eventType) {
@@ -898,70 +905,19 @@ export class BillingEngine {
       };
     }
 
-    if (!this.states.has(userId)) {
-      this.initializeUser(userId, null);
-    }
-    const state = this.states.get(userId)!;
     const auditEntries: StewardAuditEntry[] = [];
     const nowIso = new Date().toISOString();
 
     if (plan) {
-      const prevPlan = state.planId || "inactive";
-      state.subscriptionStatus = "active";
-      state.planId = plan.id;
-      state.savesUsed = 0;
-      state.mediaBytesUsed = 0;
-      state.dmsUsed = 0;
-      state.renewsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-
-      const receipt: ApplePayReceipt = {
-        receiptId: `stripe_${eventId}`,
-        planId: plan.id,
-        planName: plan.name,
-        amountUsd: plan.priceMonthlyUsd,
-        amountDisplay: plan.priceDisplay,
-        cardLabel: "Stripe Checkout",
-        biometricVerified: true,
-        paymentMethod: "Stripe",
-        processedAt: nowIso,
-        mode: "stripe-verified",
-      };
-      state.receipts.unshift(receipt);
-
-      const preservedExtraCapLamports =
-        Math.max(0, state.extraCreditsCents) * LAMPORTS_PER_EXTRA_CENT;
-      const planAudit = this.steward.updatePolicyForPlan(
-        userId,
-        plan.id,
-        `Stripe ${eventType} (${eventId}) monthly plan ${prevPlan} -> ${plan.id} (${plan.priceDisplay})`,
-        preservedExtraCapLamports,
+      auditEntries.push(
+        this.activatePlanInternal(userId, plan, `Stripe ${eventType} (${eventId}) monthly plan`),
       );
-      auditEntries.push(planAudit);
     }
 
     if (pack) {
-      state.extraCreditsCents += pack.amountCents;
-      const extraCapLamports = pack.amountCents * LAMPORTS_PER_EXTRA_CENT;
-      const topUpReceipt: TopUpReceipt = {
-        receiptId: `stripe_${eventId}`,
-        packId: pack.id,
-        packName: pack.name,
-        amountUsd: pack.amountUsd,
-        amountDisplay: formatUsdCents(pack.amountCents),
-        cardLabel: "Stripe Checkout",
-        biometricVerified: true,
-        paymentMethod: "Stripe",
-        processedAt: nowIso,
-        mode: "stripe-verified",
-      };
-      state.topUpReceipts.unshift(topUpReceipt);
-
-      const topUpAudit = this.steward.addExtraCreditsCap(
-        userId,
-        extraCapLamports,
-        `Stripe ${eventType} (${eventId}) Extra Usage pack ${pack.name} (${topUpReceipt.amountDisplay}); increased Steward cap by ${extraCapLamports} lamports`,
+      auditEntries.push(
+        this.addCreditPackInternal(userId, pack, `Stripe ${eventType} (${eventId}) Extra Usage pack`),
       );
-      auditEntries.push(topUpAudit);
     }
 
     this.processedStripeEvents.set(eventId, {

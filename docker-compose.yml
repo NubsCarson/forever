@@ -8,16 +8,21 @@ services:
     environment:
       HOST: "0.0.0.0"
       PORT: "4186"
-      FOREVER_MODE: "${FOREVER_MODE:-local-dry-run}"
+      FOREVER_DRY_RUN: "${FOREVER_DRY_RUN:-false}"
       FOREVER_WRITE_RPM: "${FOREVER_WRITE_RPM:-90}"
       STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
       STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+      PRIVY_APP_ID: "${PRIVY_APP_ID:-}"
+      PRIVY_APP_SECRET: "${PRIVY_APP_SECRET:-}"
       STEWARD_API_URL: "${STEWARD_API_URL:-}"
       STEWARD_API_KEY: "${STEWARD_API_KEY:-}"
       STEWARD_VAULT_SECRET: "${STEWARD_VAULT_SECRET:-}"
-      PRIVY_APP_ID: "${PRIVY_APP_ID:-}"
       SOLANA_RPC_URL: "${SOLANA_RPC_URL:-}"
-      IQ_GATEWAY_URL: "${IQ_GATEWAY_URL:-https://gateway.solanainternet.com}"
+      IQLABS_SENDER_URL: "${IQLABS_SENDER_URL:-}"
+      FOREVER_SPONSOR_SECRET_KEY: "${FOREVER_SPONSOR_SECRET_KEY:-}"
+      IQ_GATEWAY_URL: "${IQ_GATEWAY_URL:-https://gateway.iqlabs.dev}"
+      IQ_SOLTUBE_TABLE_ID: "${IQ_SOLTUBE_TABLE_ID:-DUBycn9gVgKcptCKSWmVAUjBRuaVW9T5h8ja6ZsAouXz}"
+      IQ_BLOCKCHAN_TABLE_ID: "${IQ_BLOCKCHAN_TABLE_ID:-H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4}"
     volumes:
       - ./data:/app/data
     restart: unless-stopped

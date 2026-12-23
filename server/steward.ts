@@ -6,6 +6,7 @@ import type {
   StewardPolicyConfig,
 } from "../shared/types.js";
 import { encodeBase58, isValidSolanaPubkey } from "./base58.js";
+import { sha256Hex } from "./storage.js";
 
 /**
  * Local Self-Hosted Steward Policy Wallet Engine (compatible with @stwd/sdk / Steward-Fi/steward).
@@ -34,20 +35,19 @@ export const DEFAULT_DENIED_PROGRAMS = [
 const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
-export interface SealedBlob {
-  ivHex: string;
-  tagHex: string;
-  ciphertextHex: string;
-}
-
 export interface StewardVaultRecord {
   vaultId: string;
   userId: string;
   handle: string;
   solanaAddress: string;
+  linkedPrivySolanaAddress?: string;
   ed25519PublicKeyHex: string;
   x25519PublicKeyHex: string;
-  sealedPrivateMaterial: SealedBlob;
+  sealedPrivateMaterial: {
+    ivHex: string;
+    tagHex: string;
+    ciphertextHex: string;
+  };
   policy: StewardPolicyConfig;
   createdAt: string;
 }
@@ -82,22 +82,18 @@ export const PLAN_POLICY_CAPS: Record<
   { maxRentPerTxLamports: number; monthlySpendCapLamports: number }
 > = {
   forever: {
-    maxRentPerTxLamports: 5_000_000, // 0.005 SOL max per single tx
-    monthlySpendCapLamports: 12_000_000, // 0.012 SOL/mo (~$1.80 max cost vs ~$3.49 net)
+    maxRentPerTxLamports: 5_000_000,
+    monthlySpendCapLamports: 12_000_000,
   },
   plus: {
-    maxRentPerTxLamports: 10_000_000, // 0.010 SOL max per single tx
-    monthlySpendCapLamports: 35_000_000, // 0.035 SOL/mo (~$5.25 max cost vs ~$6.99 net)
+    maxRentPerTxLamports: 10_000_000,
+    monthlySpendCapLamports: 35_000_000,
   },
   pro: {
-    maxRentPerTxLamports: 15_000_000, // 0.015 SOL max per single tx
-    monthlySpendCapLamports: 80_000_000, // 0.080 SOL/mo (~$12.00 max cost vs ~$13.99 net)
+    maxRentPerTxLamports: 15_000_000,
+    monthlySpendCapLamports: 80_000_000,
   },
 };
-
-function sha256Hex(data: string | Buffer | Uint8Array): string {
-  return crypto.createHash("sha256").update(data).digest("hex");
-}
 
 function computePolicyHash(policy: Omit<StewardPolicyConfig, "policyHash">): string {
   const canonical = JSON.stringify({
@@ -134,44 +130,6 @@ function canonicalAuditSignable(entry: Omit<StewardAuditEntry, "entryHash" | "si
   });
 }
 
-export function verifyStewardAuditEntry(entry: StewardAuditEntry): boolean {
-  try {
-    const signable = canonicalAuditSignable(entry);
-    const expectedHash = sha256Hex(signable);
-    if (expectedHash !== entry.entryHash) {
-      return false;
-    }
-    const pubRaw = Buffer.from(entry.signerPublicKeyHex, "hex");
-    if (pubRaw.length !== 32) {
-      return false;
-    }
-    const spki = Buffer.concat([ED25519_SPKI_PREFIX, pubRaw]);
-    const pubKeyObj = crypto.createPublicKey({ key: spki, format: "der", type: "spki" });
-    const sigBytes = Buffer.from(entry.signatureHex, "hex");
-    if (sigBytes.length !== 64) {
-      return false;
-    }
-    return crypto.verify(null, Buffer.from(signable, "utf8"), pubKeyObj, sigBytes);
-  } catch {
-    return false;
-  }
-}
-
-export function verifyStewardAuditChain(entries: StewardAuditEntry[]): boolean {
-  let prevHash = "0".repeat(64);
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i];
-    if (entry.prevEntryHash !== prevHash) {
-      return false;
-    }
-    if (!verifyStewardAuditEntry(entry)) {
-      return false;
-    }
-    prevHash = entry.entryHash;
-  }
-  return true;
-}
-
 export function verifyEd25519SignatureHex(
   publicKeyHex: string,
   message: Uint8Array | Buffer,
@@ -188,6 +146,33 @@ export function verifyEd25519SignatureHex(
   } catch {
     return false;
   }
+}
+
+export function verifyStewardAuditEntry(entry: StewardAuditEntry): boolean {
+  try {
+    const signable = canonicalAuditSignable(entry);
+    if (sha256Hex(signable) !== entry.entryHash) {
+      return false;
+    }
+    return verifyEd25519SignatureHex(
+      entry.signerPublicKeyHex,
+      Buffer.from(signable, "utf8"),
+      Buffer.from(entry.signatureHex, "hex"),
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function verifyStewardAuditChain(entries: StewardAuditEntry[]): boolean {
+  let prevHash = "0".repeat(64);
+  for (const entry of entries) {
+    if (entry.prevEntryHash !== prevHash || !verifyStewardAuditEntry(entry)) {
+      return false;
+    }
+    prevHash = entry.entryHash;
+  }
+  return true;
 }
 
 export class StewardPolicyEngine {
@@ -231,7 +216,7 @@ export class StewardPolicyEngine {
     return this.remoteApiUrl || "local://steward-policy-engine";
   }
 
-  private sealMaterial(plaintextJson: string): SealedBlob {
+  private sealMaterial(plaintextJson: string): StewardVaultRecord["sealedPrivateMaterial"] {
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv("aes-256-gcm", this.masterVaultKey, iv);
     const ct = Buffer.concat([cipher.update(plaintextJson, "utf8"), cipher.final()]);
@@ -243,7 +228,10 @@ export class StewardPolicyEngine {
     };
   }
 
-  private unsealMaterial(blob: SealedBlob): { ed25519SeedHex: string; x25519SeedHex: string } {
+  private unsealMaterial(blob: StewardVaultRecord["sealedPrivateMaterial"]): {
+    ed25519SeedHex: string;
+    x25519SeedHex: string;
+  } {
     const decipher = crypto.createDecipheriv(
       "aes-256-gcm",
       this.masterVaultKey,
@@ -268,9 +256,13 @@ export class StewardPolicyEngine {
     userId: string,
     handle: string,
     planId: PlanId | null = null,
+    linkedPrivySolanaAddress?: string | null,
   ): StewardVaultRecord {
     const existing = this.vaults.get(userId);
     if (existing) {
+      if (linkedPrivySolanaAddress && isValidSolanaPubkey(linkedPrivySolanaAddress)) {
+        existing.linkedPrivySolanaAddress = linkedPrivySolanaAddress;
+      }
       return existing;
     }
 
@@ -309,20 +301,21 @@ export class StewardPolicyEngine {
       failClosed: true as const,
     };
 
-    const policy: StewardPolicyConfig = {
-      ...basePolicy,
-      policyHash: computePolicyHash(basePolicy),
-    };
-
     const record: StewardVaultRecord = {
       vaultId: `stwd_${crypto.randomBytes(10).toString("hex")}`,
       userId,
       handle,
       solanaAddress: encodeBase58(edPubRaw),
+      ...(linkedPrivySolanaAddress && isValidSolanaPubkey(linkedPrivySolanaAddress)
+        ? { linkedPrivySolanaAddress }
+        : {}),
       ed25519PublicKeyHex: edPubRaw.toString("hex"),
       x25519PublicKeyHex: x2PubRaw.toString("hex"),
       sealedPrivateMaterial: sealed,
-      policy,
+      policy: {
+        ...basePolicy,
+        policyHash: computePolicyHash(basePolicy),
+      },
       createdAt: new Date().toISOString(),
     };
 
@@ -347,6 +340,12 @@ export class StewardPolicyEngine {
     return this.vaults.get(userId) || null;
   }
 
+  public linkPrivySolanaAddress(userId: string, solanaAddress: string): void {
+    const vault = this.vaults.get(userId);
+    if (!vault || !isValidSolanaPubkey(solanaAddress)) return;
+    vault.linkedPrivySolanaAddress = solanaAddress;
+  }
+
   public updatePolicyForPlan(
     userId: string,
     planId: PlanId,
@@ -367,7 +366,7 @@ export class StewardPolicyEngine {
       denySystemTransfers: true,
       maxRentPerTxLamports: caps.maxRentPerTxLamports,
       monthlySpendCapLamports: caps.monthlySpendCapLamports + safeExtra,
-      monthlySpentLamports: 0, // refill monthly sponsored rent budget on plan activation/switch
+      monthlySpentLamports: 0,
       failClosed: true as const,
     };
     vault.policy = {
@@ -376,7 +375,7 @@ export class StewardPolicyEngine {
     };
 
     return this.appendAuditEntry(vault, {
-      action: "billing.apple_pay_upgrade",
+      action: "billing.plan_activate",
       programId: IQ_CODE_IN_PROGRAM_ID,
       decision: "ALLOW",
       ruleId: "billing-plan-policy-refill",
@@ -397,14 +396,22 @@ export class StewardPolicyEngine {
       throw new Error("Steward vault not found for user");
     }
     const safeExtra = Math.max(0, Math.floor(extraLamports));
+    const nextMonthlyCap = vault.policy.monthlySpendCapLamports + safeExtra;
+    const nextPerTxCap =
+      nextMonthlyCap > 0
+        ? Math.max(
+            vault.policy.maxRentPerTxLamports,
+            Math.min(PLAN_POLICY_CAPS.forever.maxRentPerTxLamports, nextMonthlyCap),
+          )
+        : vault.policy.maxRentPerTxLamports;
     const updatedBase = {
       policyId: vault.policy.policyId,
       version: vault.policy.version,
       programAllowlist: [IQ_CODE_IN_PROGRAM_ID],
       deniedPrograms: [...DEFAULT_DENIED_PROGRAMS],
       denySystemTransfers: true,
-      maxRentPerTxLamports: vault.policy.maxRentPerTxLamports,
-      monthlySpendCapLamports: vault.policy.monthlySpendCapLamports + safeExtra,
+      maxRentPerTxLamports: nextPerTxCap,
+      monthlySpendCapLamports: nextMonthlyCap,
       monthlySpentLamports: vault.policy.monthlySpentLamports,
       failClosed: true as const,
     };
@@ -502,7 +509,7 @@ export class StewardPolicyEngine {
         headers,
         body: JSON.stringify({
           vaultId: vault.vaultId,
-          walletAddress: vault.solanaAddress,
+          walletAddress: vault.linkedPrivySolanaAddress || vault.solanaAddress,
           action: input.action,
           programId: input.programId,
           estimatedRentLamports: input.estimatedRentLamports ?? 0,
@@ -564,12 +571,10 @@ export class StewardPolicyEngine {
       };
     };
 
-    // Rule 1: Valid programId required (fail-closed)
     if (!isValidSolanaPubkey(programId)) {
       return deny("invalid-program-id", "Fail-closed: target programId is missing or invalid Solana address");
     }
 
-    // Rule 2: Strict allowlist check (ONLY IQLabs Code-In program allowed)
     if (!vault.policy.programAllowlist.includes(programId)) {
       return deny(
         "program-not-allowlisted",
@@ -577,7 +582,6 @@ export class StewardPolicyEngine {
       );
     }
 
-    // Rule 3: No unauthorized SOL / native transfers
     if (!Number.isFinite(lamportsTransfer) || lamportsTransfer < 0) {
       return deny("invalid-transfer-amount", "Fail-closed: invalid transfer amount");
     }
@@ -588,17 +592,14 @@ export class StewardPolicyEngine {
       );
     }
 
-    // Rule 4: Active monthly subscription required (zero fronted costs)
     if (input.inactiveSubscriptionReason) {
       return deny("no-active-subscription", input.inactiveSubscriptionReason);
     }
 
-    // Rule 5: Plan quota / prepaid Extra Usage check
     if (input.quotaExceededReason) {
       return deny("plan-quota-exceeded", input.quotaExceededReason);
     }
 
-    // Rule 6: Per-transaction rent cap
     if (!Number.isFinite(estimatedRent) || estimatedRent < 0) {
       return deny("invalid-rent-estimate", "Fail-closed: invalid rent estimate");
     }
@@ -609,7 +610,6 @@ export class StewardPolicyEngine {
       );
     }
 
-    // Rule 7: Monthly spend cap
     if (vault.policy.monthlySpentLamports + estimatedRent > vault.policy.monthlySpendCapLamports) {
       return deny(
         "monthly-spend-cap-exceeded",
@@ -617,7 +617,6 @@ export class StewardPolicyEngine {
       );
     }
 
-    // Rule 8: Optional live remote Steward passthrough
     const remoteResult = await this.evaluateRemotePassthrough(vault, input);
     if (remoteResult && !remoteResult.allowed) {
       return deny("remote-steward-denied", remoteResult.reason);
@@ -647,10 +646,6 @@ export class StewardPolicyEngine {
     };
   }
 
-  /**
-   * Evaluates policy first and signs messageBytes with the user's sealed Ed25519 key
-   * ONLY when Steward policy returns ALLOW. Private key bytes never leave this method.
-   */
   public async signIfAllowed(
     input: PolicyEvaluationInput,
     messageBytes: Uint8Array,
@@ -683,10 +678,6 @@ export class StewardPolicyEngine {
     }
   }
 
-  /**
-   * Re-encrypts vault key material under a user-chosen passphrase (PBKDF2 + AES-256-GCM).
-   * Never exposes plaintext private keys.
-   */
   public exportEncryptedVaultBackup(
     userId: string,
     passphrase: string,

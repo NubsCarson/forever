@@ -11,6 +11,11 @@ import {
 } from "../shared/crypto.js";
 import type { ChatConversationSummary, ChatMessageRecord } from "../shared/types.js";
 import { createApp } from "../server/app.js";
+import {
+  TEST_STRIPE_WEBHOOK_SECRET,
+  creditViaStripeWebhook,
+  signInLocalUser,
+} from "./helpers.js";
 
 describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
   it("encrypts with fresh randomness, decrypts for sender & recipient, rejects outsider & tampering", async () => {
@@ -20,7 +25,7 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
       generateDeviceX25519Keypair(),
     ]);
 
-    const secret = "Meet at 9pm! Unicode check: 안녕하세요 🎵";
+    const secret = "Meet at 9pm! Unicode check: 안녕하세요";
     const env1 = await encryptDmEnvelope(alice.publicKeyHex, bob.publicKeyHex, secret);
     const env2 = await encryptDmEnvelope(alice.publicKeyHex, bob.publicKeyHex, secret);
 
@@ -29,16 +34,13 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
     assert.notEqual(env1.i, env2.i);
     assert.notEqual(env1.c, env2.c);
 
-    // Both sender and recipient decrypt exact plaintext
     assert.equal(await decryptDmEnvelope(alice.privateKeySeedHex, alice.publicKeyHex, env1), secret);
     assert.equal(await decryptDmEnvelope(bob.privateKeySeedHex, bob.publicKeyHex, env1), secret);
 
-    // Outsider fails closed
     await assert.rejects(() =>
       decryptDmEnvelope(mallory.privateKeySeedHex, mallory.publicKeyHex, env1),
     );
 
-    // Tampered ciphertext fails AES-GCM authentication
     const flipped = (env1.c[0] === "a" ? "b" : "a") + env1.c.slice(1);
     await assert.rejects(() =>
       decryptDmEnvelope(bob.privateKeySeedHex, bob.publicKeyHex, {
@@ -48,14 +50,17 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
       }),
     );
 
-    // Missing or invalid keys fail closed
     await assert.rejects(() => encryptDmEnvelope("", bob.publicKeyHex, secret));
     await assert.rejects(() => encryptDmEnvelope(alice.publicKeyHex, "badkey", secret));
   });
 
-  it("stores ONLY ciphertext on the server, rejects plaintext, and supports real E2E with @zo/@alex and peers", async () => {
+  it("starts with zero seeded bots, stores ONLY ciphertext on disk, rejects plaintext, and supports real P2P E2E", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "iq-pass-chat-"));
-    const app = createApp({ vaultStorageDir: tmpDir });
+    const app = createApp({
+      dataDir: tmpDir,
+      dryRun: true,
+      stripeWebhookSecret: TEST_STRIPE_WEBHOOK_SECRET,
+    });
 
     await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", () => resolve()));
     const { port } = app.server.address() as AddressInfo;
@@ -65,56 +70,28 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
       const aliceDevice = await generateDeviceX25519Keypair();
       const bobDevice = await generateDeviceX25519Keypair();
 
-      // Sign in Alice with her on-device X25519 public key (private key stays strictly on device!)
-      const aliceLogin = await fetch(`${base}/api/auth/session`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "apple",
-          handle: "@alice_test",
-          dmPublicKeyHex: aliceDevice.publicKeyHex,
-        }),
-      }).then((r) => r.json() as Promise<{ token: string }>);
+      const aliceLogin = await signInLocalUser(base, "@alice_test", "Alice", aliceDevice.publicKeyHex);
+      const bobLogin = await signInLocalUser(base, "@bob_test", "Bob", bobDevice.publicKeyHex);
 
-      const bobLogin = await fetch(`${base}/api/auth/session`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "passkey",
-          handle: "@bob_test",
-          dmPublicKeyHex: bobDevice.publicKeyHex,
-        }),
-      }).then((r) => r.json() as Promise<{ token: string }>);
-
-      // 1. Alice immediately receives real encrypted welcome messages from @zo and @alex (free read-only, 0 SOL cost)
+      // 1. Fresh account starts with ZERO fake bots or seeded welcome messages
       const overview = await fetch(`${base}/api/chat`, {
         headers: { Authorization: `Bearer ${aliceLogin.token}` },
       }).then((r) => r.json() as Promise<{ conversations: ChatConversationSummary[] }>);
+      assert.equal(overview.conversations.length, 0);
 
-      const zoConvo = overview.conversations.find((c) => c.peer.handle === "@zo");
-      const alexConvo = overview.conversations.find((c) => c.peer.handle === "@alex");
-      assert.ok(zoConvo && zoConvo.messages.length === 1);
-      assert.ok(alexConvo && alexConvo.messages.length === 1);
-
-      const zoWelcomePlain = await decryptDmEnvelope(
-        aliceDevice.privateKeySeedHex,
-        aliceDevice.publicKeyHex,
-        zoConvo.messages[0].envelope,
-      );
-      assert.match(zoWelcomePlain, /Forever Chat/i);
-
-      const alexWelcomePlain = await decryptDmEnvelope(
-        aliceDevice.privateKeySeedHex,
-        aliceDevice.publicKeyHex,
-        alexConvo.messages[0].envelope,
-      );
-      assert.match(alexWelcomePlain, /NewJeans/i);
+      // Directory returns ONLY real registered peers (Bob), never fake bots
+      const directory = await fetch(`${base}/api/chat/directory`, {
+        headers: { Authorization: `Bearer ${aliceLogin.token}` },
+      }).then((r) => r.json() as Promise<{ users: Array<{ handle: string; dmPublicKeyHex: string }> }>);
+      assert.equal(directory.users.length, 1);
+      assert.equal(directory.users[0].handle, "@bob_test");
+      assert.equal(directory.users[0].dmPublicKeyHex, bobDevice.publicKeyHex);
 
       // 2. Fail-closed: unsubscribed user CANNOT send messages (402, zero fronted cost)
       const unpaidEnv = await encryptDmEnvelope(
         aliceDevice.publicKeyHex,
-        zoConvo.peer.dmPublicKeyHex,
-        "Blocked before Apple Pay subscription",
+        bobDevice.publicKeyHex,
+        "Blocked before subscription",
       );
       const unpaidRes = await fetch(`${base}/api/chat/messages`, {
         method: "POST",
@@ -123,26 +100,17 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
           Authorization: `Bearer ${aliceLogin.token}`,
         },
         body: JSON.stringify({
-          recipientHandle: "@zo",
+          recipientHandle: "@bob_test",
           envelope: unpaidEnv,
         }),
       });
       assert.equal(unpaidRes.status, 402);
 
-      // Subscribe Alice to Forever ($4.99/mo) via Apple Pay to unlock unlimited encrypted chats
-      const subRes = await fetch(`${base}/api/billing/apple-pay`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${aliceLogin.token}`,
-        },
-        body: JSON.stringify({
-          planId: "forever",
-          applePayToken: "apay_tok_alice_chat_001",
-          biometricVerified: true,
-        }),
+      // Activate Alice via real Stripe webhook
+      await creditViaStripeWebhook(base, {
+        userId: aliceLogin.session.userId,
+        planId: "forever",
       });
-      assert.equal(subRes.status, 200);
 
       // 3. Fail-closed: server REJECTS plaintext messages
       const plaintextRes = await fetch(`${base}/api/chat/messages`, {
@@ -152,18 +120,13 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
           Authorization: `Bearer ${aliceLogin.token}`,
         },
         body: JSON.stringify({
-          recipientHandle: "@zo",
+          recipientHandle: "@bob_test",
           text: "this must be rejected!",
         }),
       });
       assert.equal(plaintextRes.status, 400);
 
-      // 3. Fail-closed: server REJECTS unknown/unkeyed recipient
-      const unkeyedEnv = await encryptDmEnvelope(
-        aliceDevice.publicKeyHex,
-        zoConvo.peer.dmPublicKeyHex,
-        "test",
-      );
+      // 4. Fail-closed: server REJECTS unknown/unkeyed recipient
       const unknownRes = await fetch(`${base}/api/chat/messages`, {
         method: "POST",
         headers: {
@@ -172,45 +135,12 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
         },
         body: JSON.stringify({
           recipientHandle: "@nobody_exists_999",
-          envelope: unkeyedEnv,
+          envelope: unpaidEnv,
         }),
       });
       assert.equal(unknownRes.status, 400);
 
-      // 4. Send real client-encrypted message to @zo with unique secret canary
-      const canaryToZo = "CANARY_SECRET_ZO_739104_NEVER_STORED_AS_PLAINTEXT";
-      const envToZo = await encryptDmEnvelope(
-        aliceDevice.publicKeyHex,
-        zoConvo.peer.dmPublicKeyHex,
-        canaryToZo,
-      );
-      const sendZoRes = await fetch(`${base}/api/chat/messages`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${aliceLogin.token}`,
-        },
-        body: JSON.stringify({
-          recipientHandle: "@zo",
-          envelope: envToZo,
-        }),
-      });
-      assert.equal(sendZoRes.status, 201);
-      const sendZoBody = (await sendZoRes.json()) as {
-        message: ChatMessageRecord;
-        reply?: ChatMessageRecord;
-      };
-      assert.ok(sendZoBody.reply, "Demo peer @zo should send a real encrypted reply");
-
-      // Alice decrypts @zo's encrypted reply locally
-      const zoReplyPlain = await decryptDmEnvelope(
-        aliceDevice.privateKeySeedHex,
-        aliceDevice.publicKeyHex,
-        sendZoBody.reply.envelope,
-      );
-      assert.ok(zoReplyPlain.length > 10);
-
-      // 5. True peer-to-peer E2E between @alice_test and @bob_test (server has neither private key!)
+      // 5. True peer-to-peer E2E between @alice_test and @bob_test (server has neither private key)
       const canaryP2P = "CANARY_SECRET_P2P_882411_ZERO_SERVER_VISIBILITY";
       const envToBob = await encryptDmEnvelope(
         aliceDevice.publicKeyHex,
@@ -226,10 +156,14 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
         body: JSON.stringify({
           recipientHandle: "@bob_test",
           envelope: envToBob,
-          autoReply: false,
         }),
       });
       assert.equal(sendBobRes.status, 201);
+      const sendBobBody = (await sendBobRes.json()) as {
+        message: ChatMessageRecord;
+        reply?: ChatMessageRecord;
+      };
+      assert.equal(sendBobBody.reply, undefined, "No fake bot auto-reply should be generated");
 
       // Bob fetches ciphertext from server and decrypts locally
       const bobThread = await fetch(`${base}/api/chat/messages?peer=@alice_test`, {
@@ -243,12 +177,35 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
       );
       assert.equal(bobDecrypted, canaryP2P);
 
-      // 6. CRITICAL PROOF: Plaintext NEVER exists anywhere in raw server message storage!
+      // 6. CRITICAL PROOF: Plaintext NEVER exists in memory OR persisted data/chat.json
       const rawServerDump = JSON.stringify(app.chat.dumpRawStoredMessages());
-      assert.equal(rawServerDump.includes(canaryToZo), false);
       assert.equal(rawServerDump.includes(canaryP2P), false);
-      assert.equal(rawServerDump.includes("Welcome to Forever Chat"), false);
-      assert.equal(rawServerDump.includes(zoReplyPlain), false);
+      const chatJsonPath = path.join(tmpDir, "chat.json");
+      assert.equal(fs.existsSync(chatJsonPath), true);
+      const chatDiskRaw = fs.readFileSync(chatJsonPath, "utf8");
+      assert.equal(chatDiskRaw.includes(canaryP2P), false);
+
+      // 7. Encrypted thread persists across server restart and decrypts cleanly
+      const app2 = createApp({ dataDir: tmpDir, dryRun: true });
+      await new Promise<void>((resolve) => app2.server.listen(0, "127.0.0.1", () => resolve()));
+      const port2 = (app2.server.address() as AddressInfo).port;
+      const base2 = `http://127.0.0.1:${port2}`;
+      try {
+        await signInLocalUser(base2, "@alice_test", "Alice", aliceDevice.publicKeyHex);
+        const bobReloaded = await signInLocalUser(base2, "@bob_test", "Bob", bobDevice.publicKeyHex);
+        const reloadedThread = await fetch(`${base2}/api/chat/messages?peer=@alice_test`, {
+          headers: { Authorization: `Bearer ${bobReloaded.token}` },
+        }).then((r) => r.json() as Promise<{ messages: ChatMessageRecord[] }>);
+        assert.equal(reloadedThread.messages.length, 1);
+        const decryptedAfterRestart = await decryptDmEnvelope(
+          bobDevice.privateKeySeedHex,
+          bobDevice.publicKeyHex,
+          reloadedThread.messages[0].envelope,
+        );
+        assert.equal(decryptedAfterRestart, canaryP2P);
+      } finally {
+        app2.server.close();
+      }
     } finally {
       app.server.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

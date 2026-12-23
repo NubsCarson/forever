@@ -22,7 +22,6 @@ interface SaveVaultSheetProps {
     dataBase64?: string
     fileName?: string
   }) => Promise<void>
-  onNeedAuth: () => void
 }
 
 export function SaveVaultSheet({
@@ -31,7 +30,6 @@ export function SaveVaultSheet({
   session,
   onOpenChange,
   onSaveItem,
-  onNeedAuth,
 }: SaveVaultSheetProps) {
   const titleId = useId()
   const noteId = useId()
@@ -60,7 +58,7 @@ export function SaveVaultSheet({
       return
     }
     if (file.size > 5 * 1024 * 1024) {
-      setError('Files up to 5 MB can be backed up in local preview.')
+      setError('Files up to 5 MB can be backed up in Vault.')
       return
     }
     setPickedFile(file)
@@ -79,11 +77,7 @@ export function SaveVaultSheet({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!session) {
-      onOpenChange(false)
-      onNeedAuth()
-      return
-    }
+    if (!session) return
 
     setError(null)
 

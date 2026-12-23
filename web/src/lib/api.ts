@@ -1,7 +1,6 @@
 import type {
   AccountAdvancedResponse,
-  ApplePayReceipt,
-  AuthProvider,
+  AuthConfigResponse,
   AuthSessionView,
   BillingUsageResponse,
   BoostAmountCents,
@@ -23,21 +22,17 @@ import type {
   FollowToggleResponse,
   PlanId,
   PledgePoolResponse,
-  PoolDetailResponse,
   PoolsListResponse,
   ProfileDetailResponse,
   ProfileUpdateRequest,
   RefundPoolResponse,
   RelayerReceipt,
-  SimulateExpirePoolResponse,
   StewardAuditEntry,
   StewardEvaluateResponse,
-  StewardPolicyConfig,
+  StripeCheckoutResponse,
   SubscriptionPlan,
-  TopUpReceipt,
   UserProfile,
   VaultItem,
-  WatchVideo,
   WithdrawPoolResponse,
 } from './types'
 
@@ -89,7 +84,11 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     let message = `Request failed (${response.status})`
     try {
-      const errBody = (await response.json()) as { error?: string; reason?: string; message?: string }
+      const errBody = (await response.json()) as {
+        error?: string
+        reason?: string
+        message?: string
+      }
       message = errBody.error ?? errBody.reason ?? errBody.message ?? message
     } catch {
       // keep status error
@@ -98,6 +97,10 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   return (await response.json()) as T
+}
+
+export async function fetchAuthConfig(): Promise<AuthConfigResponse> {
+  return apiRequest('/api/auth/config')
 }
 
 export async function fetchSession(): Promise<{
@@ -109,10 +112,8 @@ export async function fetchSession(): Promise<{
 }
 
 export async function createSession(params: {
-  provider: AuthProvider
   handle: string
   displayName?: string
-  email?: string
   dmPublicKeyHex?: string
 }): Promise<{
   token: string
@@ -127,9 +128,30 @@ export async function createSession(params: {
     method: 'POST',
     body: JSON.stringify(params),
   })
-  if (data.token) {
-    setStoredToken(data.token)
-  }
+  if (data.token) setStoredToken(data.token)
+  return data
+}
+
+export async function signInWithPrivy(params: {
+  token: string
+  handle?: string
+  displayName?: string
+  solanaAddress?: string
+  dmPublicKeyHex?: string
+}): Promise<{
+  token: string
+  session: AuthSessionView
+  billing: BillingUsageResponse
+}> {
+  const data = await apiRequest<{
+    token: string
+    session: AuthSessionView
+    billing: BillingUsageResponse
+  }>('/api/auth/privy', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  })
+  if (data.token) setStoredToken(data.token)
   return data
 }
 
@@ -144,44 +166,15 @@ export async function logoutSession(): Promise<void> {
 export async function fetchBillingPlans(): Promise<{
   plans: SubscriptionPlan[]
   creditPacks: ExtraCreditPack[]
-  rentModel?: { solPerMiB: number; note: string }
 }> {
   return apiRequest('/api/billing/plans')
 }
 
-export async function fetchBillingUsage(): Promise<BillingUsageResponse> {
-  return apiRequest('/api/billing/usage')
-}
-
-export async function submitApplePay(params: {
-  planId: PlanId
-  applePayToken: string
-  cardLast4?: string
-  biometricVerified?: boolean
-}): Promise<{
-  ok: true
-  receipt: ApplePayReceipt
-  usage: BillingUsageResponse
-  auditEntry: StewardAuditEntry
-}> {
-  return apiRequest('/api/billing/apple-pay', {
-    method: 'POST',
-    body: JSON.stringify(params),
-  })
-}
-
-export async function submitCreditTopUp(params: {
-  packId: CreditPackId
-  applePayToken: string
-  cardLast4?: string
-  biometricVerified?: boolean
-}): Promise<{
-  ok: true
-  receipt: TopUpReceipt
-  usage: BillingUsageResponse
-  auditEntry: StewardAuditEntry
-}> {
-  return apiRequest('/api/billing/topup', {
+export async function createStripeCheckout(params: {
+  planId?: PlanId
+  packId?: CreditPackId
+}): Promise<StripeCheckoutResponse> {
+  return apiRequest('/api/billing/checkout', {
     method: 'POST',
     body: JSON.stringify(params),
   })
@@ -226,9 +219,7 @@ export async function toggleFeedLike(postId: string): Promise<{
   likesCount: number
   likedByMe: boolean
 }> {
-  return apiRequest(`/api/feed/${encodeURIComponent(postId)}/like`, {
-    method: 'POST',
-  })
+  return apiRequest(`/api/feed/${encodeURIComponent(postId)}/like`, { method: 'POST' })
 }
 
 export async function boostFeedPost(
@@ -246,17 +237,11 @@ export async function fetchMyEarnings(): Promise<CreatorEarningsResponse> {
 }
 
 export async function claimMyEarnings(): Promise<CreatorEarningsClaimResponse> {
-  return apiRequest('/api/earnings/claim', {
-    method: 'POST',
-  })
+  return apiRequest('/api/earnings/claim', { method: 'POST' })
 }
 
 export async function fetchPools(): Promise<PoolsListResponse> {
   return apiRequest('/api/pools')
-}
-
-export async function fetchPool(poolId: string): Promise<PoolDetailResponse> {
-  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}`)
 }
 
 export async function createPool(input: CreatePoolInput): Promise<CreatePoolResponse> {
@@ -266,10 +251,7 @@ export async function createPool(input: CreatePoolInput): Promise<CreatePoolResp
   })
 }
 
-export async function pledgePool(
-  poolId: string,
-  amountCents: number,
-): Promise<PledgePoolResponse> {
+export async function pledgePool(poolId: string, amountCents: number): Promise<PledgePoolResponse> {
   return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/pledge`, {
     method: 'POST',
     body: JSON.stringify({ amountCents }),
@@ -277,21 +259,11 @@ export async function pledgePool(
 }
 
 export async function withdrawPool(poolId: string): Promise<WithdrawPoolResponse> {
-  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/withdraw`, {
-    method: 'POST',
-  })
+  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/withdraw`, { method: 'POST' })
 }
 
 export async function refundPool(poolId: string): Promise<RefundPoolResponse> {
-  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/refund`, {
-    method: 'POST',
-  })
-}
-
-export async function simulateExpirePool(poolId: string): Promise<SimulateExpirePoolResponse> {
-  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/expire-test`, {
-    method: 'POST',
-  })
+  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/refund`, { method: 'POST' })
 }
 
 export async function fetchPostComments(postId: string): Promise<{
@@ -337,18 +309,7 @@ export async function updateMyProfile(
 
 export async function toggleFollowProfile(handle: string): Promise<FollowToggleResponse> {
   const clean = handle.trim().replace(/^@+/, '')
-  return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/follow`, {
-    method: 'POST',
-  })
-}
-
-export async function fetchWatchVideos(): Promise<{
-  videos: WatchVideo[]
-  musicLibraryUrl: string
-  source: string
-  updatedAt: string
-}> {
-  return apiRequest('/api/watch')
+  return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/follow`, { method: 'POST' })
 }
 
 export async function fetchChatOverview(): Promise<{
@@ -383,10 +344,8 @@ export async function fetchChatMessages(peerHandle: string): Promise<{
 export async function sendEncryptedDm(params: {
   recipientHandle: string
   envelope: EncryptedDmEnvelope
-  autoReply?: boolean
 }): Promise<{
   message: ChatMessageRecord
-  reply?: ChatMessageRecord
   usage: BillingUsageResponse
   auditEntry: StewardAuditEntry
 }> {
@@ -443,21 +402,11 @@ export async function exportEncryptedKeyBackup(passphrase: string): Promise<{
   })
 }
 
-export async function fetchStewardAudit(): Promise<{
-  entries: StewardAuditEntry[]
-  verified: boolean
-  policy: StewardPolicyConfig
-  policyAuthorityPublicKeyHex: string
-}> {
-  return apiRequest('/api/steward/audit')
-}
-
 export async function evaluateStewardGuard(params: {
   action: string
   programId: string
   estimatedRentLamports?: number
   lamportsTransfer?: number
-  payloadBytes?: number
 }): Promise<{ status: number; data: StewardEvaluateResponse }> {
   const token = getStoredToken()
   const headers = new Headers({ 'Content-Type': 'application/json' })

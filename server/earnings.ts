@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import type {
   BoostAmountCents,
@@ -11,21 +10,19 @@ import type {
 import type { UserRecord } from "./auth.js";
 import { BillingEngine } from "./billing.js";
 import { FeedService } from "./feed.js";
+import { readJsonFile, writeJsonFileAtomic } from "./storage.js";
 
 /**
  * Subscriber-Funded Creator Earnings & 1-Tap Post Boosts Service:
- * - Direct 1-tap boosts draw strictly from prepaid Extra Usage credits (fail-closed 402, zero fronted cost)
- *   and split 90% to the creator + 10% platform fee.
- * - Monthly creator pool distributes 25% of prepaid monthly net subscriber revenue strictly proportionally
- *   to verified active paid subscribers' likes and replies (100% bot/Sybil resistant; self-activity ignored).
- * - Claims credit the creator's prepaid Extra Usage balance idempotently and persist to data/earnings.json.
+ * - Direct boosts draw strictly from prepaid Extra Usage credits (90% creator / 10% platform).
+ * - Monthly creator pool distributes 25% of real prepaid monthly net subscriber revenue strictly
+ *   proportionally to verified active subscribers' likes and replies (zero fake baseline cohorts).
  */
 
 export const ALLOWED_BOOST_AMOUNTS_CENTS: readonly BoostAmountCents[] = [25, 100, 500];
 export const CREATOR_BOOST_SHARE_RATIO = 0.9;
 export const SUBSCRIBER_LIKE_SCORE_WEIGHT = 1;
 export const SUBSCRIBER_REPLY_SCORE_WEIGHT = 3;
-export const LOCAL_DRY_RUN_BASELINE_COHORT_SCORE = 120;
 
 interface StoredBoostRecord {
   id: string;
@@ -39,98 +36,79 @@ interface StoredBoostRecord {
   createdAt: string;
 }
 
-interface StoredClaimLedger {
-  claimedBoostCents: number;
-  claimedPoolCents: number;
-  claimedTotalCents: number;
-  lastClaimedAt: string | null;
-}
-
-interface PersistedEarningsFile {
-  boosts: StoredBoostRecord[];
-  claimsByHandle: Record<string, StoredClaimLedger>;
-}
-
-interface ComputedEarningsDetail {
-  response: CreatorEarningsResponse;
-  unclaimedBoostCents: number;
-  unclaimedPoolCents: number;
-}
-
 export class CreatorEarningsService {
   private readonly dataFilePath: string | null;
   private readonly billing: BillingEngine;
   private readonly feed: FeedService;
-  private readonly mode: string;
   private boosts: StoredBoostRecord[] = [];
-  private readonly claimsByHandle = new Map<string, StoredClaimLedger>();
+  private readonly claimsByHandle = new Map<
+    string,
+    {
+      claimedBoostCents: number;
+      claimedPoolCents: number;
+      claimedTotalCents: number;
+      lastClaimedAt: string | null;
+    }
+  >();
 
-  constructor(
-    billing: BillingEngine,
-    feed: FeedService,
-    dataDir?: string,
-    options?: { mode?: string },
-  ) {
+  constructor(billing: BillingEngine, feed: FeedService, dataDir?: string) {
     this.billing = billing;
     this.feed = feed;
-    this.mode = (options?.mode || "local-dry-run").trim() || "local-dry-run";
     this.dataFilePath = dataDir ? path.join(dataDir, "earnings.json") : null;
     this.loadFromDisk();
   }
 
   private loadFromDisk(): void {
-    if (!this.dataFilePath || !fs.existsSync(this.dataFilePath)) return;
-    try {
-      const raw = fs.readFileSync(this.dataFilePath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<PersistedEarningsFile>;
-      if (Array.isArray(parsed.boosts)) {
-        this.boosts = parsed.boosts.filter(
-          (b): b is StoredBoostRecord =>
-            Boolean(b) &&
-            typeof b.id === "string" &&
-            typeof b.postId === "string" &&
-            typeof b.creatorHandle === "string" &&
-            typeof b.amountCents === "number" &&
-            typeof b.creatorShareCents === "number",
-        );
-      }
-      if (parsed.claimsByHandle && typeof parsed.claimsByHandle === "object") {
-        for (const [handleKey, ledger] of Object.entries(parsed.claimsByHandle)) {
-          if (ledger && typeof ledger === "object") {
-            const claimedBoostCents = Math.max(0, Math.floor(Number(ledger.claimedBoostCents) || 0));
-            const claimedPoolCents = Math.max(0, Math.floor(Number(ledger.claimedPoolCents) || 0));
-            const claimedTotalCents = Math.max(
-              claimedBoostCents + claimedPoolCents,
-              Math.floor(Number(ledger.claimedTotalCents) || 0),
-            );
-            this.claimsByHandle.set(handleKey.toLowerCase(), {
-              claimedBoostCents,
-              claimedPoolCents,
-              claimedTotalCents,
-              lastClaimedAt: typeof ledger.lastClaimedAt === "string" ? ledger.lastClaimedAt : null,
-            });
-          }
+    const parsed = readJsonFile<{
+      boosts?: StoredBoostRecord[];
+      claimsByHandle?: Record<
+        string,
+        {
+          claimedBoostCents?: number;
+          claimedPoolCents?: number;
+          claimedTotalCents?: number;
+          lastClaimedAt?: string | null;
+        }
+      >;
+    }>(this.dataFilePath);
+    if (!parsed) return;
+
+    if (Array.isArray(parsed.boosts)) {
+      this.boosts = parsed.boosts.filter(
+        (b): b is StoredBoostRecord =>
+          Boolean(b) &&
+          typeof b.id === "string" &&
+          typeof b.postId === "string" &&
+          typeof b.creatorHandle === "string" &&
+          typeof b.amountCents === "number" &&
+          typeof b.creatorShareCents === "number",
+      );
+    }
+    if (parsed.claimsByHandle && typeof parsed.claimsByHandle === "object") {
+      for (const [handleKey, ledger] of Object.entries(parsed.claimsByHandle)) {
+        if (ledger && typeof ledger === "object") {
+          const claimedBoostCents = Math.max(0, Math.floor(Number(ledger.claimedBoostCents) || 0));
+          const claimedPoolCents = Math.max(0, Math.floor(Number(ledger.claimedPoolCents) || 0));
+          const claimedTotalCents = Math.max(
+            claimedBoostCents + claimedPoolCents,
+            Math.floor(Number(ledger.claimedTotalCents) || 0),
+          );
+          this.claimsByHandle.set(handleKey.toLowerCase(), {
+            claimedBoostCents,
+            claimedPoolCents,
+            claimedTotalCents,
+            lastClaimedAt: typeof ledger.lastClaimedAt === "string" ? ledger.lastClaimedAt : null,
+          });
         }
       }
-    } catch {
-      // Start fresh if earnings.json is unreadable
     }
   }
 
   private persistToDisk(): void {
-    if (!this.dataFilePath) return;
-    try {
-      fs.mkdirSync(path.dirname(this.dataFilePath), { recursive: true });
-      const payload: PersistedEarningsFile = {
-        boosts: this.boosts,
-        claimsByHandle: Object.fromEntries(this.claimsByHandle.entries()),
-      };
-      const tmpPath = `${this.dataFilePath}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
-      fs.renameSync(tmpPath, this.dataFilePath);
-    } catch {
-      // Ignore disk write failure in read-only environments
-    }
+    writeJsonFileAtomic(this.dataFilePath, {
+      boosts: this.boosts,
+      claimsByHandle: Object.fromEntries(this.claimsByHandle.entries()),
+    });
   }
 
   public async boostPost(
@@ -170,18 +148,10 @@ export class CreatorEarningsService {
     }
 
     if (post.authorHandle.toLowerCase() === user.handle.toLowerCase()) {
-      return {
-        ok: false,
-        statusCode: 400,
-        error: "You cannot boost your own post.",
-      };
+      return { ok: false, statusCode: 400, error: "You cannot boost your own post." };
     }
 
-    const debit = this.billing.debitExtraCredits(
-      user.userId,
-      amountCents,
-      `post-boost:${post.id}`,
-    );
+    const debit = this.billing.debitExtraCredits(user.userId, amountCents);
     if (!debit.ok) {
       return {
         ok: false,
@@ -195,7 +165,7 @@ export class CreatorEarningsService {
     const creatorShareCents = Math.floor(amountCents * CREATOR_BOOST_SHARE_RATIO);
     const platformFeeCents = amountCents - creatorShareCents;
 
-    const record: StoredBoostRecord = {
+    this.boosts.unshift({
       id: `bst_${crypto.randomBytes(8).toString("hex")}`,
       postId: post.id,
       creatorHandle: post.authorHandle.toLowerCase(),
@@ -205,9 +175,7 @@ export class CreatorEarningsService {
       creatorShareCents,
       platformFeeCents,
       createdAt: new Date().toISOString(),
-    };
-
-    this.boosts.unshift(record);
+    });
     this.persistToDisk();
 
     const updatedPostBoosts = this.feed.recordBoostOnPost(post.id, amountCents);
@@ -224,25 +192,21 @@ export class CreatorEarningsService {
     };
   }
 
-  private async computeEarningsDetail(handle: string): Promise<ComputedEarningsDetail> {
+  private async computeEarningsDetail(handle: string): Promise<{
+    response: CreatorEarningsResponse;
+    unclaimedBoostCents: number;
+    unclaimedPoolCents: number;
+  }> {
     const creatorKey = handle.toLowerCase();
     const stats = await this.feed.getSubscriberVerifiedStats();
     const mine = stats.byCreatorHandle.get(creatorKey) || { likes: 0, replies: 0 };
-    const subscriberVerifiedLikes = mine.likes;
-    const subscriberVerifiedReplies = mine.replies;
 
-    const pool = this.billing.getMonthlySubscriberPoolCents();
-    const monthlyPoolTotalCents = pool.creatorPoolCents;
-
+    const monthlyPoolTotalCents = this.billing.getMonthlySubscriberPoolCents().creatorPoolCents;
     const userScore =
-      subscriberVerifiedLikes * SUBSCRIBER_LIKE_SCORE_WEIGHT +
-      subscriberVerifiedReplies * SUBSCRIBER_REPLY_SCORE_WEIGHT;
-    const totalRealScore =
+      mine.likes * SUBSCRIBER_LIKE_SCORE_WEIGHT + mine.replies * SUBSCRIBER_REPLY_SCORE_WEIGHT;
+    const totalScore =
       stats.totalLikes * SUBSCRIBER_LIKE_SCORE_WEIGHT +
       stats.totalReplies * SUBSCRIBER_REPLY_SCORE_WEIGHT;
-    const baselineScore =
-      this.mode === "local-dry-run" ? LOCAL_DRY_RUN_BASELINE_COHORT_SCORE : 0;
-    const totalScore = totalRealScore + baselineScore;
 
     const estimatedMonthlyPoolShareCents =
       userScore > 0 && totalScore > 0 && monthlyPoolTotalCents > 0
@@ -269,7 +233,6 @@ export class CreatorEarningsService {
       claimedTotalCents: 0,
       lastClaimedAt: null,
     };
-    const claimedCents = ledger.claimedTotalCents;
 
     let totalPoolClaimedAllCreators = 0;
     for (const entry of this.claimsByHandle.values()) {
@@ -285,18 +248,17 @@ export class CreatorEarningsService {
       remainingGlobalPoolCents,
       Math.max(0, estimatedMonthlyPoolShareCents - ledger.claimedPoolCents),
     );
-    const claimableCents = Math.max(0, unclaimedBoostCents + unclaimedPoolCents);
 
     return {
       response: {
         handle,
-        subscriberVerifiedLikes,
-        subscriberVerifiedReplies,
+        subscriberVerifiedLikes: mine.likes,
+        subscriberVerifiedReplies: mine.replies,
         monthlyPoolTotalCents,
         estimatedMonthlyPoolShareCents,
         directBoostsCents,
-        claimedCents,
-        claimableCents,
+        claimedCents: ledger.claimedTotalCents,
+        claimableCents: Math.max(0, unclaimedBoostCents + unclaimedPoolCents),
         recentBoosts,
         payoutMode: "extra-usage-credits",
       },
@@ -306,8 +268,7 @@ export class CreatorEarningsService {
   }
 
   public async getEarningsForUser(user: UserRecord): Promise<CreatorEarningsResponse> {
-    const detail = await this.computeEarningsDetail(user.handle);
-    return detail.response;
+    return (await this.computeEarningsDetail(user.handle)).response;
   }
 
   public async claimEarnings(
@@ -316,11 +277,7 @@ export class CreatorEarningsService {
     const detail = await this.computeEarningsDetail(user.handle);
     const claimAmount = detail.unclaimedBoostCents + detail.unclaimedPoolCents;
     if (claimAmount <= 0) {
-      return {
-        ok: false,
-        statusCode: 400,
-        error: "No claimable earnings yet.",
-      };
+      return { ok: false, statusCode: 400, error: "No claimable earnings yet." };
     }
 
     const creatorKey = user.handle.toLowerCase();
@@ -331,7 +288,6 @@ export class CreatorEarningsService {
       lastClaimedAt: null,
     };
 
-    // Commit ledger BEFORE crediting Extra Usage balance to prevent double-claim
     ledger.claimedBoostCents += detail.unclaimedBoostCents;
     ledger.claimedPoolCents += detail.unclaimedPoolCents;
     ledger.claimedTotalCents = ledger.claimedBoostCents + ledger.claimedPoolCents;
@@ -345,11 +301,10 @@ export class CreatorEarningsService {
       "creator-earnings-claim",
     );
 
-    const earnings = await this.getEarningsForUser(user);
     return {
       ok: true,
       claimedCents: claimAmount,
-      earnings,
+      earnings: await this.getEarningsForUser(user),
       usage,
     };
   }

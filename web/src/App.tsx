@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { AppShell } from './components/AppShell'
-import { ApplePaySheet } from './components/ApplePaySheet'
 import { AuthGateScreen } from './components/AuthGateScreen'
+import { BillingSheet } from './components/BillingSheet'
 import { ChatTab } from './components/ChatTab'
 import { ComposeSheet } from './components/ComposeSheet'
 import { CreatePoolSheet } from './components/CreatePoolSheet'
@@ -21,7 +21,9 @@ import {
   createFeedPost,
   createPool,
   createSession,
+  createStripeCheckout,
   createVaultItem,
+  fetchAuthConfig,
   fetchBillingPlans,
   fetchChatMessages,
   fetchChatOverview,
@@ -34,9 +36,7 @@ import {
   refundPool,
   registerDeviceChatKey,
   sendEncryptedDm,
-  simulateExpirePool,
-  submitApplePay,
-  submitCreditTopUp,
+  signInWithPrivy,
   toggleFeedLike,
   updateExtraUsagePreference,
   updateMyProfile,
@@ -49,7 +49,7 @@ import {
 } from './lib/crypto'
 import { useColorScheme } from './lib/theme'
 import type {
-  AuthProvider,
+  AuthConfigResponse,
   AuthSessionView,
   BillingUsageResponse,
   BoostAmountCents,
@@ -93,6 +93,7 @@ export function App() {
   )
 
   const [sessionBooting, setSessionBooting] = useState(true)
+  const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null)
   const [navStack, setNavStack] = useState<NavOverlay[]>([])
   const [scrollToTopSignal, setScrollToTopSignal] = useState(0)
   const [profileRefreshKey, setProfileRefreshKey] = useState(0)
@@ -124,8 +125,8 @@ export function App() {
   const [vaultLoading, setVaultLoading] = useState(false)
   const [vaultSavedLabel, setVaultSavedLabel] = useState<string | null>(null)
 
-  const [applePayOpen, setApplePayOpen] = useState(false)
-  const [applePayTab, setApplePayTab] = useState<'plans' | 'credits'>('plans')
+  const [billingOpen, setBillingOpen] = useState(false)
+  const [billingTab, setBillingTab] = useState<'plans' | 'credits'>('plans')
   const [composeOpen, setComposeOpen] = useState(false)
   const [saveVaultOpen, setSaveVaultOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -154,9 +155,7 @@ export function App() {
   }, [])
 
   const showToast = useCallback((msg: string) => {
-    if (toastTimerRef.current) {
-      window.clearTimeout(toastTimerRef.current)
-    }
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
     setToastMessage(msg)
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null)
@@ -199,11 +198,11 @@ export function App() {
     [activeTab, navStack.length],
   )
 
-  const openApplePay = useCallback(
+  const openBilling = useCallback(
     (tab: 'plans' | 'credits' = 'plans') => {
       if (!session) return
-      setApplePayTab(tab)
-      setApplePayOpen(true)
+      setBillingTab(tab)
+      setBillingOpen(true)
     },
     [session],
   )
@@ -254,7 +253,7 @@ export function App() {
           await decryptRecords(allMessages)
         }
       } catch {
-        // chat will stay empty if server unreachable
+        // leave chat empty if server unreachable
       } finally {
         setChatLoading(false)
       }
@@ -286,7 +285,7 @@ export function App() {
       const res = await fetchPools()
       setPools(res.pools)
     } catch {
-      // keep existing pools state on transient failure
+      // keep existing pools on transient error
     } finally {
       setPoolsLoading(false)
     }
@@ -295,15 +294,20 @@ export function App() {
   useEffect(() => {
     let active = true
     const boot = async () => {
-      const [sessionResult, plansResult, feedResult, poolsResult] = await Promise.allSettled([
-        fetchSession(),
-        fetchBillingPlans(),
-        fetchFeed(),
-        fetchPools(),
-      ])
+      const [configResult, sessionResult, plansResult, feedResult, poolsResult] =
+        await Promise.allSettled([
+          fetchAuthConfig(),
+          fetchSession(),
+          fetchBillingPlans(),
+          fetchFeed(),
+          fetchPools(),
+        ])
 
       if (!active) return
 
+      if (configResult.status === 'fulfilled') {
+        setAuthConfig(configResult.value)
+      }
       if (plansResult.status === 'fulfilled') {
         setPlans(plansResult.value.plans)
         setCreditPacks(plansResult.value.creditPacks ?? [])
@@ -328,12 +332,15 @@ export function App() {
         void loadAuthenticatedData(sessionResult.value.session)
       }
 
-      // Support shared ?post=<id> deep links cleanly
       if (typeof window !== 'undefined') {
         const params = new URLSearchParams(window.location.search)
         const linkedPost = params.get('post')
         if (linkedPost) {
           setNavStack([{ kind: 'post', postId: linkedPost }])
+        }
+        const checkoutStatus = params.get('checkout')
+        if (checkoutStatus === 'success') {
+          showToast('Checkout completed. Plan activates once Stripe confirms.')
         }
       }
 
@@ -343,25 +350,42 @@ export function App() {
     return () => {
       active = false
     }
-  }, [loadAuthenticatedData])
+  }, [loadAuthenticatedData, showToast])
 
-  const handleAuthenticate = async (params: {
-    provider: AuthProvider
-    handle: string
-    displayName: string
+  const completeSignIn = async (created: {
+    session: AuthSessionView
+    billing: BillingUsageResponse
   }) => {
-    const deviceKey = await getOrCreateDeviceKeypair()
-    const created = await createSession({
-      provider: params.provider,
-      handle: params.handle,
-      displayName: params.displayName,
-      dmPublicKeyHex: deviceKey.publicKeyHex,
-    })
     setSession(created.session)
     setUsage(created.billing)
     setProfileRefreshKey((k) => k + 1)
     announce(`Signed in as ${created.session.handle}`)
     await Promise.all([refreshFeed(), refreshPools(), loadAuthenticatedData(created.session)])
+  }
+
+  const handleLocalSignIn = async (params: { handle: string; displayName: string }) => {
+    const deviceKey = await getOrCreateDeviceKeypair()
+    const created = await createSession({
+      handle: params.handle,
+      displayName: params.displayName,
+      dmPublicKeyHex: deviceKey.publicKeyHex,
+    })
+    await completeSignIn(created)
+  }
+
+  const handlePrivySignIn = async (params: {
+    token: string
+    handle?: string
+    displayName?: string
+  }) => {
+    const deviceKey = await getOrCreateDeviceKeypair()
+    const created = await signInWithPrivy({
+      token: params.token,
+      handle: params.handle,
+      displayName: params.displayName,
+      dmPublicKeyHex: deviceKey.publicKeyHex,
+    })
+    await completeSignIn(created)
   }
 
   const handleSignOut = async () => {
@@ -381,7 +405,7 @@ export function App() {
     setEditProfileOpen(false)
     setSaveVaultOpen(false)
     setCreatePoolOpen(false)
-    setApplePayOpen(false)
+    setBillingOpen(false)
     announce('Signed out')
   }
 
@@ -396,8 +420,8 @@ export function App() {
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
         setComposeOpen(false)
-        setApplePayTab(usage?.isSubscribed ? 'credits' : 'plans')
-        setApplePayOpen(true)
+        setBillingTab(usage?.isSubscribed ? 'credits' : 'plans')
+        setBillingOpen(true)
       }
       throw err
     }
@@ -436,11 +460,7 @@ export function App() {
         setPosts((prev) =>
           prev.map((post) =>
             post.id === res.postId
-              ? {
-                  ...post,
-                  boostsCount: res.boostsCount,
-                  boostedCents: res.boostedCents,
-                }
+              ? { ...post, boostsCount: res.boostsCount, boostedCents: res.boostedCents }
               : post,
           ),
         )
@@ -449,7 +469,7 @@ export function App() {
         announce(`Boosted post with ${formatCentsUsd(res.amountCents)}`)
       } catch (err) {
         if (err instanceof ApiError && err.status === 402) {
-          openApplePay('credits')
+          openBilling('credits')
           showToast('Add Extra Usage credits to boost')
         } else {
           showToast(err instanceof Error ? err.message : 'Unable to boost post right now.')
@@ -457,7 +477,7 @@ export function App() {
         throw err
       }
     },
-    [announce, openApplePay, showToast],
+    [announce, openBilling, showToast],
   )
 
   const handleSharePost = useCallback(
@@ -524,7 +544,7 @@ export function App() {
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
-        openApplePay('credits')
+        openBilling('credits')
         showToast('Add Extra Usage credits to pledge')
       } else {
         showToast(err instanceof Error ? err.message : 'Unable to pledge right now.')
@@ -551,16 +571,6 @@ export function App() {
       showToast(`Refunded ${formatCentsUsd(res.refundedCents)} to Extra Usage`)
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to claim refund right now.')
-    }
-  }
-
-  const handleSimulateExpirePool = async (poolId: string) => {
-    try {
-      const res = await simulateExpirePool(poolId)
-      upsertPool(res.pool)
-      showToast('Pool expired for refund test')
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to test expiry right now.')
     }
   }
 
@@ -596,7 +606,7 @@ export function App() {
         setActiveTab('chat')
         setSelectedChatPeer(res.peer.handle)
       } catch {
-        showToast(`Could not open chat with ${normalized}`)
+        showToast(`Could not find registered user ${normalized}`)
       }
     },
     [decryptRecords, session, showToast],
@@ -605,45 +615,31 @@ export function App() {
   const handleSendEncryptedMessage = async (peer: ChatContact, plaintext: string) => {
     const envelope = await encryptMessageForPeer(peer.dmPublicKeyHex, plaintext)
     try {
-      const res = await sendEncryptedDm({
-        recipientHandle: peer.handle,
-        envelope,
-        autoReply: true,
-      })
+      const res = await sendEncryptedDm({ recipientHandle: peer.handle, envelope })
       setUsage(res.usage)
-
-      const incoming: ChatMessageRecord[] = [res.message]
-      if (res.reply) incoming.push(res.reply)
 
       setConversations((prev) => {
         const idx = prev.findIndex(
           (c) => c.peer.handle.toLowerCase() === peer.handle.toLowerCase(),
         )
         if (idx === -1) {
-          return [
-            {
-              peer,
-              messages: incoming,
-              lastMessageAt: incoming[incoming.length - 1].sentAt,
-            },
-            ...prev,
-          ]
+          return [{ peer, messages: [res.message], lastMessageAt: res.message.sentAt }, ...prev]
         }
         const updated = [...prev]
         updated[idx] = {
           ...updated[idx],
-          messages: [...updated[idx].messages, ...incoming],
-          lastMessageAt: incoming[incoming.length - 1].sentAt,
+          messages: [...updated[idx].messages, res.message],
+          lastMessageAt: res.message.sentAt,
         }
         return updated
       })
 
-      await decryptRecords(incoming)
+      await decryptRecords([res.message])
       announce(`Encrypted message sent to ${peer.handle}`)
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
-        setApplePayTab(usage?.isSubscribed ? 'credits' : 'plans')
-        setApplePayOpen(true)
+        setBillingTab(usage?.isSubscribed ? 'credits' : 'plans')
+        setBillingOpen(true)
       }
       throw err
     }
@@ -667,53 +663,19 @@ export function App() {
     } catch (err) {
       if (err instanceof ApiError && err.status === 402) {
         setSaveVaultOpen(false)
-        setApplePayTab(usage?.isSubscribed ? 'credits' : 'plans')
-        setApplePayOpen(true)
+        setBillingTab(usage?.isSubscribed ? 'credits' : 'plans')
+        setBillingOpen(true)
       }
       throw err
     }
   }
 
-  const handleConfirmApplePay = async (planId: PlanId) => {
-    if (!session) {
-      setApplePayOpen(false)
-      throw new Error('Please sign in first to choose a Forever plan.')
-    }
-    const token = `ap_tok_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
-    const res = await submitApplePay({
-      planId,
-      applePayToken: token,
-      cardLast4: '4242',
-      biometricVerified: true,
-    })
-    setUsage(res.usage)
-    setSession((prev) =>
-      prev
-        ? {
-            ...prev,
-            planId: res.usage.planId,
-            subscriptionStatus: res.usage.subscriptionStatus,
-            isSubscribed: res.usage.isSubscribed,
-          }
-        : prev,
-    )
-    announce(`${res.usage.planName} activated`)
-  }
-
-  const handleConfirmTopUp = async (packId: CreditPackId) => {
-    if (!session) {
-      setApplePayOpen(false)
-      throw new Error('Please sign in first to add Extra Usage.')
-    }
-    const token = `ap_topup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
-    const res = await submitCreditTopUp({
-      packId,
-      applePayToken: token,
-      cardLast4: '4242',
-      biometricVerified: true,
-    })
-    setUsage(res.usage)
-    announce(`${res.receipt.amountDisplay} added to Extra Usage`)
+  const handleStartStripeCheckout = async (params: {
+    planId?: PlanId
+    packId?: CreditPackId
+  }) => {
+    const res = await createStripeCheckout(params)
+    window.location.assign(res.url)
   }
 
   const handleToggleAutoExtraUsage = async (enabled: boolean) => {
@@ -722,12 +684,8 @@ export function App() {
     announce(enabled ? 'Auto-use extra credits enabled' : 'Auto-use extra credits disabled')
   }
 
-  const unreadChats = session
-    ? conversations.filter((c) => c.messages.length > 0).length
-    : 0
-
+  const unreadChats = session ? conversations.filter((c) => c.messages.length > 0).length : 0
   const hideChromeOnMobile = activeTab === 'chat' && selectedChatPeer !== null
-
   const usageCaption = usage
     ? usage.isSubscribed
       ? `${usage.usagePercent}% of monthly usage`
@@ -747,7 +705,11 @@ export function App() {
       <ForeverBrandMark className="size-12 animate-pulse rounded-2xl" />
     </div>
   ) : !session ? (
-    <AuthGateScreen onAuthenticate={handleAuthenticate} />
+    <AuthGateScreen
+      authConfig={authConfig}
+      onLocalSignIn={handleLocalSignIn}
+      onPrivySignIn={handlePrivySignIn}
+    />
   ) : undefined
 
   const fullScreenView =
@@ -763,8 +725,7 @@ export function App() {
         onBoost={handleBoostPost}
         onShare={handleSharePost}
         onCommentCreated={handleCommentCreated}
-        onNeedAuth={() => {}}
-        onNeedSubscribe={(tab) => openApplePay(tab)}
+        onNeedSubscribe={(tab) => openBilling(tab)}
       />
     ) : topOverlay?.kind === 'profile' ? (
       <ProfileView
@@ -781,13 +742,12 @@ export function App() {
           setEditProfileOpen(true)
         }}
         onOpenSettings={() => setSettingsOpen(true)}
-        onOpenApplePay={openApplePay}
+        onOpenBilling={openBilling}
         onUsageUpdated={setUsage}
         onShowToast={showToast}
         onLike={handleLikePost}
         onBoost={handleBoostPost}
         onShare={handleSharePost}
-        onNeedAuth={() => {}}
       />
     ) : undefined
 
@@ -832,7 +792,6 @@ export function App() {
               usageCaption={usageCaption}
               onOpenChange={setComposeOpen}
               onPublish={handlePublishPost}
-              onNeedAuth={() => {}}
             />
             <CreatePoolSheet
               open={createPoolOpen}
@@ -853,26 +812,24 @@ export function App() {
               session={session}
               onOpenChange={setSaveVaultOpen}
               onSaveItem={handleSaveVaultItem}
-              onNeedAuth={() => {}}
             />
-            <ApplePaySheet
-              open={applePayOpen}
+            <BillingSheet
+              open={billingOpen}
               inline={inlineDialogs}
-              initialTab={applePayTab}
+              initialTab={billingTab}
               plans={plans}
               creditPacks={creditPacks}
               currentPlanId={usage?.planId ?? session?.planId ?? null}
               extraCreditsDisplay={usage?.extraCreditsDisplay ?? '$0.00'}
-              onOpenChange={setApplePayOpen}
-              onConfirmPlan={handleConfirmApplePay}
-              onConfirmTopUp={handleConfirmTopUp}
+              billingEnabled={Boolean(authConfig?.billingEnabled)}
+              onOpenChange={setBillingOpen}
+              onStartCheckout={handleStartStripeCheckout}
             />
             <SettingsDialog
               open={settingsOpen}
               inline={inlineDialogs}
               session={session}
               onSignOut={handleSignOut}
-              onOpenOnboarding={() => {}}
               onOpenChange={setSettingsOpen}
             />
           </>
@@ -896,7 +853,6 @@ export function App() {
             onPledgePool={handlePledgePool}
             onWithdrawPool={handleWithdrawPool}
             onRefundPool={handleRefundPool}
-            onSimulateExpirePool={handleSimulateExpirePool}
           />
         )}
 
@@ -913,8 +869,7 @@ export function App() {
             onSendMessage={handleSendEncryptedMessage}
             onStartChatByHandle={handleMessageUser}
             onOpenProfile={pushProfile}
-            onNeedAuth={() => {}}
-            onNeedSubscribe={() => openApplePay('plans')}
+            onNeedSubscribe={() => openBilling('plans')}
           />
         )}
 
@@ -926,9 +881,8 @@ export function App() {
             loading={vaultLoading}
             justSavedLabel={vaultSavedLabel}
             onOpenSaveSheet={() => setSaveVaultOpen(true)}
-            onOpenApplePay={openApplePay}
+            onOpenBilling={openBilling}
             onToggleAutoExtraUsage={handleToggleAutoExtraUsage}
-            onNeedAuth={() => {}}
           />
         )}
 
@@ -947,13 +901,12 @@ export function App() {
               setEditProfileOpen(true)
             }}
             onOpenSettings={() => setSettingsOpen(true)}
-            onOpenApplePay={openApplePay}
+            onOpenBilling={openBilling}
             onUsageUpdated={setUsage}
             onShowToast={showToast}
             onLike={handleLikePost}
             onBoost={handleBoostPost}
             onShare={handleSharePost}
-            onNeedAuth={() => {}}
           />
         )}
       </AppShell>

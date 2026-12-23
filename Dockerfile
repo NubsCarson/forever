@@ -22,7 +22,7 @@ WORKDIR /app
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=4186 \
-    FOREVER_MODE=local-dry-run \
+    FOREVER_DRY_RUN=false \
     FOREVER_WRITE_RPM=90
 
 COPY package.json ./

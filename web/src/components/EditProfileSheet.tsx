@@ -9,14 +9,6 @@ import {
 import type { ProfileUpdateRequest, UserProfile } from '@/lib/types'
 import { UserAvatar } from './UserAvatar'
 
-const PRESET_AVATARS = [
-  { id: 'zo', label: 'Zo', src: '/avatars/zo.webp' },
-  { id: 'mia', label: 'Mia', src: '/avatars/mia.webp' },
-  { id: 'kai', label: 'Kai', src: '/avatars/kai.webp' },
-  { id: 'alex', label: 'Alex', src: '/avatars/alex.webp' },
-  { id: 'blockchan', label: 'BlockChan', src: '/avatars/blockchan.webp' },
-] as const
-
 const MAX_AVATAR_BYTES = 80 * 1024
 
 function dataUrlByteLength(dataUrl: string): number {
@@ -184,7 +176,7 @@ export function EditProfileSheet({
           onSubmit={(e) => void handleSubmit(e)}
           className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-0.5"
         >
-          {/* Avatar preview + Change Photo + 5 preset thumbnails + Reset */}
+          {/* Avatar preview + Change Photo + Reset */}
           <div className="flex flex-col gap-2.5 rounded-2xl border border-white/10 bg-white/[0.03] p-3">
             <div className="flex items-center gap-3">
               <UserAvatar
@@ -221,26 +213,6 @@ export function EditProfileSheet({
                   </button>
                 )}
               </div>
-            </div>
-
-            <div className="flex items-center gap-2" role="group" aria-label="Preset avatars">
-              {PRESET_AVATARS.map((preset) => {
-                const selected = avatarUrl === preset.src
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    aria-label={`Choose ${preset.label} avatar`}
-                    aria-pressed={selected}
-                    onClick={() => setAvatarUrl(preset.src)}
-                    className={`rounded-full p-0.5 transition-transform hover:scale-105 ${
-                      selected ? 'ring-2 ring-white' : 'opacity-80 hover:opacity-100'
-                    }`}
-                  >
-                    <UserAvatar src={preset.src} name={preset.label} size="sm" className="size-8" />
-                  </button>
-                )
-              })}
             </div>
           </div>
 

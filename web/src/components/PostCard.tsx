@@ -17,7 +17,7 @@ export function formatCentsUsd(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`
 }
 
-const BOOST_OPTIONS: readonly { label: string; cents: BoostAmountCents }[] = [
+export const BOOST_OPTIONS: readonly { label: string; cents: BoostAmountCents }[] = [
   { label: '$0.25', cents: 25 },
   { label: '$1', cents: 100 },
   { label: '$5', cents: 500 },

@@ -1,26 +1,30 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
+import type {
+  CreatePoolInput,
+  CrowdfundPledge,
+  CrowdfundPool,
+  LargeFileInscriptionQuote,
+  PatronCurveQuote,
+  PledgeStatus,
+  PoolCategory,
+  PoolStatus,
+  PoolTopPatron,
+} from "../shared/types.js";
+import { normalizeHandle } from "./auth.js";
 import { encodeBase58 } from "./base58.js";
+import { readJsonFile, sha256Hex, stripDashes, writeJsonFileAtomic } from "./storage.js";
 
 /**
  * Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Patron Curve Engine.
  *
- * Core invariants (zero fronted costs, 100% refundable escrow until graduation):
+ * Core invariants (zero fronted costs, zero seeded fake pools, 100% refundable escrow):
  * - Every pledge debits prepaid Extra Usage credits fail-closed (402 if insufficient).
  * - Early backers earn linearly decaying Patron Shares from 1.50x at 0% funded down to
  *   1.00x at 100% funded using exact trapezoidal area integration (split-invariant).
- * - Regardless of Patron Shares multiplier, withdrawal before graduation and refund after
- *   deadline expiry ALWAYS return 100% of face-value amountCents.
- * - Lazy Solana Clock-style expiry runs on every read and write: once nowMs >= deadlineAt
- *   and raisedCents < targetCents, status flips to "expired" (refund-only mode).
- * - Reaching 100% locks funds, transitions status to "inscribed", and produces a verified
- *   or deterministic simulated IQ Code-In inscription signature.
+ * - Withdrawal before graduation and refund after deadline expiry return 100% face value.
+ * - Lazy Solana Clock-style expiry runs on every read and write.
  */
-
-export type PoolCategory = "Video" | "Music" | "Model" | "Archive";
-export type PoolStatus = "funding" | "inscribed" | "expired";
-export type PledgeStatus = "active" | "withdrawn" | "refunded" | "inscribed";
 
 export const VALID_POOL_CATEGORIES: readonly PoolCategory[] = [
   "Video",
@@ -46,153 +50,19 @@ export interface PoolCreditsLedger {
   debitExtraCredits(
     userId: string,
     amountCents: number,
-    reason: string,
   ): { ok: true; usage: unknown } | { ok: false; statusCode: number; error: string };
   creditExtraCredits(userId: string, amountCents: number, reason: string): unknown;
 }
 
 export interface PoolStewardSigner {
-  signInscription?(params: {
+  signInscription(params: {
+    userId: string;
     poolId: string;
     sha256: string;
     sizeBytes: number;
     title: string;
   }): Promise<{ txSignature: string; chunkCount: number }>;
 }
-
-export interface LargeFileInscriptionQuote {
-  fileSizeMb: number;
-  sizeBytes: number;
-  chunkCount: number;
-  estimatedSol: number;
-  targetCents: number;
-}
-
-export interface PatronCurveQuote {
-  patronShares: number;
-  avgMultiplier: number;
-  startMultiplier: number;
-  endMultiplier: number;
-}
-
-export interface CrowdfundPledge {
-  id: string;
-  poolId: string;
-  userId: string;
-  handle: string;
-  displayName: string;
-  amountCents: number;
-  patronShares: number;
-  curveMultiplier: number;
-  patronRank: number;
-  status: PledgeStatus;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface PoolTopPatron {
-  handle: string;
-  displayName: string;
-  avatarUrl?: string;
-  amountCents: number;
-  patronShares: number;
-  patronRank: number;
-}
-
-export interface CrowdfundPool {
-  id: string;
-  title: string;
-  description: string;
-  category: PoolCategory;
-  creatorHandle: string;
-  creatorName: string;
-  creatorAvatarUrl?: string;
-  fileSizeMb: number;
-  sizeBytes: number;
-  estimatedChunks: number;
-  estimatedSol: number;
-  contentSha256: string;
-  targetCents: number;
-  raisedCents: number;
-  progressPercent: number;
-  backersCount: number;
-  totalPatronShares: number;
-  currentMultiplier: number;
-  deadlineAt: string;
-  createdAt: string;
-  status: PoolStatus;
-  inscribedAt?: string;
-  inscriptionTxSignature?: string;
-  escrowPdaAddress: string;
-  myPledgeCents: number;
-  myPatronShares: number;
-  myPatronRank: number | null;
-  canWithdraw: boolean;
-  canClaimRefund: boolean;
-  topPatrons: PoolTopPatron[];
-}
-
-export interface PoolActor {
-  userId: string;
-  handle: string;
-  displayName: string;
-}
-
-export interface CreatePoolInput {
-  title: string;
-  description: string;
-  category?: string;
-  fileSizeMb: number;
-  deadlineHours?: number;
-  contentSha256?: string;
-}
-
-export interface CrowdfundPoolServiceOptions {
-  dataDir?: string;
-  signer?: PoolStewardSigner;
-  nowMs?: number;
-}
-
-export type CreatePoolResult =
-  | { ok: true; pool: CrowdfundPool; quote: LargeFileInscriptionQuote }
-  | { ok: false; statusCode: number; error: string };
-
-export type PledgeToPoolResult =
-  | {
-      ok: true;
-      pool: CrowdfundPool;
-      pledge: CrowdfundPledge;
-      chargedCents: number;
-      requestedCents: number;
-      cappedToRemaining: boolean;
-      graduated: boolean;
-      usage: unknown;
-    }
-  | { ok: false; statusCode: number; error: string };
-
-export type WithdrawPledgeResult =
-  | {
-      ok: true;
-      pool: CrowdfundPool;
-      refundedCents: number;
-      withdrawnPledgeIds: string[];
-      usage: unknown;
-    }
-  | { ok: false; statusCode: number; error: string };
-
-export type ClaimExpiredRefundResult =
-  | {
-      ok: true;
-      pool: CrowdfundPool;
-      refundedCents: number;
-      refundedPledgeIds: string[];
-      usage: unknown;
-    }
-  | { ok: false; statusCode: number; error: string };
-
-export type SimulateExpireResult =
-  | { ok: true; pool: CrowdfundPool }
-  | { ok: false; statusCode: number; error: string };
 
 interface StoredPoolRecord {
   id: string;
@@ -219,35 +89,15 @@ interface StoredPoolRecord {
   pledges: CrowdfundPledge[];
 }
 
-interface PersistedPoolsFile {
-  version: number;
-  pools: StoredPoolRecord[];
-}
-
 function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  if (value <= 0) return 0;
-  if (value >= 1) return 1;
-  return value;
-}
-
-function sanitizeText(raw: string): string {
-  return raw.replace(/[\u2013\u2014]/g, "-").trim();
-}
-
-function formatHandle(raw: string): string {
-  const cleaned = raw.trim().replace(/^@+/, "").toLowerCase();
-  return cleaned ? `@${cleaned}` : "@member";
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return value >= 1 ? 1 : value;
 }
 
 function roundMultiplier(value: number): number {
   return Number(value.toFixed(4));
 }
 
-/**
- * Estimates IQ Code-In chunk count, SOL rent, and transparent USD target (rounded to
- * whole dollars, $5 minimum) for a large file between 10 MB and 5,000 MB.
- */
 export function quoteLargeFileInscription(fileSizeMb: number): LargeFileInscriptionQuote {
   const safeInput = Number.isFinite(fileSizeMb) ? fileSizeMb : MIN_POOL_FILE_SIZE_MB;
   const clamped = Math.min(MAX_POOL_FILE_SIZE_MB, Math.max(MIN_POOL_FILE_SIZE_MB, safeInput));
@@ -258,19 +108,9 @@ export function quoteLargeFileInscription(fileSizeMb: number): LargeFileInscript
   const rawCents = Math.round(normalizedMb * POOL_USD_CENTS_PER_MB);
   const targetCents = Math.max(MIN_POOL_TARGET_CENTS, Math.round(rawCents / 100) * 100);
 
-  return {
-    fileSizeMb: normalizedMb,
-    sizeBytes,
-    chunkCount,
-    estimatedSol,
-    targetCents,
-  };
+  return { fileSizeMb: normalizedMb, sizeBytes, chunkCount, estimatedSol, targetCents };
 }
 
-/**
- * Computes the instantaneous Early-Backer Patron Curve multiplier at a funding level:
- * m(p) = 1.5 - 0.5 * clamp(p, 0, 1), sloping linearly from 1.50x (0%) to 1.00x (100%).
- */
 export function computeCurrentCurveMultiplier(
   raisedCents: number,
   targetCents: number,
@@ -279,22 +119,12 @@ export function computeCurrentCurveMultiplier(
     return PATRON_CURVE_END_MULTIPLIER;
   }
   const p = clamp01(raisedCents / targetCents);
-  const m =
+  return roundMultiplier(
     PATRON_CURVE_START_MULTIPLIER -
-    (PATRON_CURVE_START_MULTIPLIER - PATRON_CURVE_END_MULTIPLIER) * p;
-  return roundMultiplier(m);
+      (PATRON_CURVE_START_MULTIPLIER - PATRON_CURVE_END_MULTIPLIER) * p,
+  );
 }
 
-/**
- * Integrates the exact trapezoidal area of the linear Patron Curve over [p0, p1]:
- *   p0 = clamp(raisedBeforeCents / targetCents, 0, 1)
- *   p1 = clamp((raisedBeforeCents + pledgeCents) / targetCents, 0, 1)
- *   avgMultiplier = 1.5 - 0.5 * ((p0 + p1) / 2)
- *   patronShares = Math.round(pledgeCents * avgMultiplier)
- *
- * Because this integrates the exact linear curve, splitting a pledge into smaller pieces
- * produces the same total Patron Shares as a single pledge of the combined size.
- */
 export function computePatronCurveShares(
   raisedBeforeCents: number,
   pledgeCents: number,
@@ -320,19 +150,15 @@ export function computePatronCurveShares(
   const startMultiplier = PATRON_CURVE_START_MULTIPLIER - 0.5 * p0;
   const endMultiplier = PATRON_CURVE_START_MULTIPLIER - 0.5 * p1;
   const avgMultiplier = PATRON_CURVE_START_MULTIPLIER - 0.5 * ((p0 + p1) / 2);
-  const patronShares = Math.round(pledgeCents * avgMultiplier);
 
   return {
-    patronShares,
+    patronShares: Math.round(pledgeCents * avgMultiplier),
     avgMultiplier: roundMultiplier(avgMultiplier),
     startMultiplier: roundMultiplier(startMultiplier),
     endMultiplier: roundMultiplier(endMultiplier),
   };
 }
 
-/**
- * Derives a deterministic 32-byte Base58 Solana-style escrow PDA address for a pool.
- */
 export function deriveEscrowPdaAddress(poolId: string): string {
   const digest = crypto
     .createHash("sha256")
@@ -341,57 +167,24 @@ export function deriveEscrowPdaAddress(poolId: string): string {
   return encodeBase58(new Uint8Array(digest));
 }
 
-/**
- * Derives a deterministic 64-byte Base58 simulated IQ Code-In transaction signature
- * and chunk count when no external PoolStewardSigner callback is configured.
- */
-export function deriveSimulatedInscriptionReceipt(params: {
-  poolId: string;
-  sha256: string;
-  sizeBytes: number;
-  title: string;
-}): { txSignature: string; chunkCount: number } {
-  const firstHalf = crypto
-    .createHash("sha256")
-    .update(
-      `iq-codein-inscription:v1:a:${params.poolId}:${params.sha256}:${params.sizeBytes}`,
-      "utf8",
-    )
-    .digest();
-  const secondHalf = crypto
-    .createHash("sha256")
-    .update(
-      `iq-codein-inscription:v1:b:${params.poolId}:${params.sha256}:${params.title}`,
-      "utf8",
-    )
-    .digest();
-  const sigBytes = new Uint8Array(64);
-  sigBytes.set(firstHalf, 0);
-  sigBytes.set(secondHalf, 32);
-
-  return {
-    txSignature: encodeBase58(sigBytes),
-    chunkCount: Math.max(1, Math.ceil(Math.max(1, params.sizeBytes) / POOL_CHUNK_BYTES)),
-  };
-}
-
-interface RankedPatronAggregate {
-  userId: string;
-  handle: string;
-  displayName: string;
-  amountCents: number;
-  patronShares: number;
-  firstPledgedMs: number;
-  patronRank: number;
-}
-
 function getCountedPledgeStatus(poolStatus: PoolStatus): PledgeStatus {
   return poolStatus === "inscribed" ? "inscribed" : "active";
 }
 
-function recomputePoolMetrics(pool: StoredPoolRecord): RankedPatronAggregate[] {
+function recomputePoolMetrics(pool: StoredPoolRecord) {
   const countedStatus = getCountedPledgeStatus(pool.status);
-  const byUser = new Map<string, RankedPatronAggregate>();
+  const byUser = new Map<
+    string,
+    {
+      userId: string;
+      handle: string;
+      displayName: string;
+      amountCents: number;
+      patronShares: number;
+      firstPledgedMs: number;
+      patronRank: number;
+    }
+  >();
 
   let raisedCents = 0;
   let totalPatronShares = 0;
@@ -410,9 +203,7 @@ function recomputePoolMetrics(pool: StoredPoolRecord): RankedPatronAggregate[] {
       existing.patronShares += pledge.patronShares;
       existing.handle = pledge.handle;
       existing.displayName = pledge.displayName;
-      if (createdMs < existing.firstPledgedMs) {
-        existing.firstPledgedMs = createdMs;
-      }
+      if (createdMs < existing.firstPledgedMs) existing.firstPledgedMs = createdMs;
     } else {
       byUser.set(pledge.userId, {
         userId: pledge.userId,
@@ -450,264 +241,44 @@ function recomputePoolMetrics(pool: StoredPoolRecord): RankedPatronAggregate[] {
   return ranked;
 }
 
-function buildSeededPool(params: {
-  id: string;
-  title: string;
-  description: string;
-  category: PoolCategory;
-  creatorUserId: string;
-  creatorHandle: string;
-  creatorName: string;
-  fileSizeMb: number;
-  targetCentsOverride?: number;
-  createdOffsetHoursAgo: number;
-  deadlineDaysFromNow: number;
-  seedPledges: Array<{
-    id: string;
-    userId: string;
-    handle: string;
-    displayName: string;
-    amountCents: number;
-    offsetMinutesAfterCreate: number;
-  }>;
-  nowMs: number;
-}): StoredPoolRecord {
-  const quote = quoteLargeFileInscription(params.fileSizeMb);
-  const targetCents = params.targetCentsOverride ?? quote.targetCents;
-  const createdMs = params.nowMs - params.createdOffsetHoursAgo * 3600 * 1000;
-  const deadlineMs = params.nowMs + params.deadlineDaysFromNow * 24 * 3600 * 1000;
-  const contentSha256 = crypto
-    .createHash("sha256")
-    .update(`iq-pool-seed:v1:${params.id}:${params.title}:${quote.sizeBytes}`, "utf8")
-    .digest("hex");
-
-  const pledges: CrowdfundPledge[] = [];
-  let raisedSoFar = 0;
-
-  for (const seed of params.seedPledges) {
-    const curve = computePatronCurveShares(raisedSoFar, seed.amountCents, targetCents);
-    const pledgeIso = new Date(createdMs + seed.offsetMinutesAfterCreate * 60 * 1000).toISOString();
-    pledges.push({
-      id: seed.id,
-      poolId: params.id,
-      userId: seed.userId,
-      handle: seed.handle,
-      displayName: seed.displayName,
-      amountCents: seed.amountCents,
-      patronShares: curve.patronShares,
-      curveMultiplier: curve.avgMultiplier,
-      patronRank: 0,
-      status: "active",
-      createdAt: pledgeIso,
-      updatedAt: pledgeIso,
-    });
-    raisedSoFar += seed.amountCents;
-  }
-
-  const record: StoredPoolRecord = {
-    id: params.id,
-    title: params.title,
-    description: params.description,
-    category: params.category,
-    creatorUserId: params.creatorUserId,
-    creatorHandle: params.creatorHandle,
-    creatorName: params.creatorName,
-    fileSizeMb: quote.fileSizeMb,
-    sizeBytes: quote.sizeBytes,
-    estimatedChunks: quote.chunkCount,
-    estimatedSol: quote.estimatedSol,
-    contentSha256,
-    targetCents,
-    raisedCents: 0,
-    totalPatronShares: 0,
-    deadlineAt: new Date(deadlineMs).toISOString(),
-    createdAt: new Date(createdMs).toISOString(),
-    status: "funding",
-    escrowPdaAddress: deriveEscrowPdaAddress(params.id),
-    pledges,
-  };
-
-  recomputePoolMetrics(record);
-  return record;
-}
-
-function createDefaultSeedPools(nowMs: number): StoredPoolRecord[] {
-  return [
-    buildSeededPool({
-      id: "pool_festival_concert_1080p",
-      title: "Full 1080p Live Festival Concert Cut",
-      description:
-        "Complete multi-camera 1080p festival set mastered with clean stereo audio, archived permanently for instant community playback.",
-      category: "Video",
-      creatorUserId: "user_seed_blockchan",
-      creatorHandle: "@blockchan",
-      creatorName: "BlockChan Archive",
-      fileSizeMb: 180,
-      targetCentsOverride: 6800,
-      createdOffsetHoursAgo: 18,
-      deadlineDaysFromNow: 4,
-      seedPledges: [
-        {
-          id: "plg_seed_festival_1",
-          userId: "user_seed_zo",
-          handle: "@zo",
-          displayName: "Zo",
-          amountCents: 2000,
-          offsetMinutesAfterCreate: 25,
-        },
-        {
-          id: "plg_seed_festival_2",
-          userId: "user_seed_mia",
-          handle: "@mia",
-          displayName: "Mia",
-          amountCents: 1400,
-          offsetMinutesAfterCreate: 90,
-        },
-        {
-          id: "plg_seed_festival_3",
-          userId: "user_seed_kai",
-          handle: "@kai",
-          displayName: "Kai",
-          amountCents: 1000,
-          offsetMinutesAfterCreate: 210,
-        },
-      ],
-      nowMs,
-    }),
-    buildSeededPool({
-      id: "pool_voice_studio_pack",
-      title: "Open-Weight Voice Studio Pack (Lossless)",
-      description:
-        "Permissively licensed acoustic voice model weights and clean reference stems packaged for permanent offline studio use.",
-      category: "Model",
-      creatorUserId: "user_seed_zo",
-      creatorHandle: "@zo",
-      creatorName: "Zo",
-      fileSizeMb: 320,
-      targetCentsOverride: 12000,
-      createdOffsetHoursAgo: 26,
-      deadlineDaysFromNow: 6,
-      seedPledges: [
-        {
-          id: "plg_seed_voice_1",
-          userId: "user_seed_alex",
-          handle: "@alex",
-          displayName: "Alex",
-          amountCents: 2000,
-          offsetMinutesAfterCreate: 40,
-        },
-        {
-          id: "plg_seed_voice_2",
-          userId: "user_seed_kai",
-          handle: "@kai",
-          displayName: "Kai",
-          amountCents: 1500,
-          offsetMinutesAfterCreate: 165,
-        },
-      ],
-      nowMs,
-    }),
-    buildSeededPool({
-      id: "pool_ambient_film_score_flac",
-      title: "90s Ambient Film Score Archive (FLAC)",
-      description:
-        "Restored 24-bit FLAC transfers of classic 90s ambient cinema cues with liner notes and track markers preserved intact.",
-      category: "Music",
-      creatorUserId: "user_seed_mia",
-      creatorHandle: "@mia",
-      creatorName: "Mia",
-      fileSizeMb: 95,
-      targetCentsOverride: 3600,
-      createdOffsetHoursAgo: 34,
-      deadlineDaysFromNow: 2,
-      seedPledges: [
-        {
-          id: "plg_seed_ambient_1",
-          userId: "user_seed_zo",
-          handle: "@zo",
-          displayName: "Zo",
-          amountCents: 900,
-          offsetMinutesAfterCreate: 30,
-        },
-        {
-          id: "plg_seed_ambient_2",
-          userId: "user_seed_alex",
-          handle: "@alex",
-          displayName: "Alex",
-          amountCents: 600,
-          offsetMinutesAfterCreate: 145,
-        },
-      ],
-      nowMs,
-    }),
-  ];
-}
-
 export class CrowdfundPoolService {
   private readonly ledger: PoolCreditsLedger;
-  private readonly signer?: PoolStewardSigner;
+  private readonly signer: PoolStewardSigner;
   private readonly dataFilePath: string | null;
   private readonly poolsById = new Map<string, StoredPoolRecord>();
 
-  constructor(ledger: PoolCreditsLedger, options?: string | CrowdfundPoolServiceOptions) {
+  constructor(
+    ledger: PoolCreditsLedger,
+    options: { dataDir?: string; signer: PoolStewardSigner },
+  ) {
     this.ledger = ledger;
-    const normalized: CrowdfundPoolServiceOptions =
-      typeof options === "string" ? { dataDir: options } : (options ?? {});
-    this.signer = normalized.signer;
-    this.dataFilePath = normalized.dataDir ? path.join(normalized.dataDir, "pools.json") : null;
-
-    const loaded = this.loadFromDisk();
-    if (!loaded) {
-      const seedNow = normalized.nowMs ?? Date.now();
-      for (const seeded of createDefaultSeedPools(seedNow)) {
-        this.poolsById.set(seeded.id, seeded);
-      }
-      this.persistToDisk();
-    }
+    this.signer = options.signer;
+    this.dataFilePath = options.dataDir ? path.join(options.dataDir, "pools.json") : null;
+    this.loadFromDisk();
   }
 
-  private loadFromDisk(): boolean {
-    if (!this.dataFilePath || !fs.existsSync(this.dataFilePath)) {
-      return false;
-    }
-    try {
-      const raw = fs.readFileSync(this.dataFilePath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<PersistedPoolsFile>;
-      if (!Array.isArray(parsed.pools)) {
-        return false;
-      }
-      this.poolsById.clear();
-      for (const pool of parsed.pools) {
-        if (!pool || typeof pool.id !== "string" || !Array.isArray(pool.pledges)) {
-          continue;
-        }
-        const record: StoredPoolRecord = {
-          ...pool,
-          pledges: pool.pledges.map((p) => ({ ...p })),
-        };
-        recomputePoolMetrics(record);
-        this.poolsById.set(record.id, record);
-      }
-      return true;
-    } catch {
-      return false;
+  private loadFromDisk(): void {
+    const parsed = readJsonFile<{ version?: number; pools?: StoredPoolRecord[] }>(
+      this.dataFilePath,
+    );
+    if (!parsed || !Array.isArray(parsed.pools)) return;
+    this.poolsById.clear();
+    for (const pool of parsed.pools) {
+      if (!pool || typeof pool.id !== "string" || !Array.isArray(pool.pledges)) continue;
+      const record: StoredPoolRecord = {
+        ...pool,
+        pledges: pool.pledges.map((p) => ({ ...p })),
+      };
+      recomputePoolMetrics(record);
+      this.poolsById.set(record.id, record);
     }
   }
 
   private persistToDisk(): void {
-    if (!this.dataFilePath) return;
-    try {
-      fs.mkdirSync(path.dirname(this.dataFilePath), { recursive: true });
-      const payload: PersistedPoolsFile = {
-        version: 1,
-        pools: Array.from(this.poolsById.values()),
-      };
-      const tmpPath = `${this.dataFilePath}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
-      fs.renameSync(tmpPath, this.dataFilePath);
-    } catch {
-      // Ignore disk persistence failures in read-only environments
-    }
+    writeJsonFileAtomic(this.dataFilePath, {
+      version: 1,
+      pools: Array.from(this.poolsById.values()),
+    });
   }
 
   private projectPool(pool: StoredPoolRecord, viewerUserId?: string | null): CrowdfundPool {
@@ -726,9 +297,7 @@ export class CrowdfundPoolService {
     if (viewerKey) {
       for (const pledge of pool.pledges) {
         if (pledge.userId !== viewerKey) continue;
-        if (pledge.status === "active") {
-          viewerHasActivePledge = true;
-        }
+        if (pledge.status === "active") viewerHasActivePledge = true;
         if (pledge.status === countedStatus) {
           myPledgeCents += pledge.amountCents;
           myPatronShares += pledge.patronShares;
@@ -793,10 +362,6 @@ export class CrowdfundPoolService {
     };
   }
 
-  /**
-   * Lazy Solana Clock-style expiry check: transitions any funding pool whose deadline
-   * has passed without reaching targetCents into "expired" (refund-only) mode.
-   */
   public refreshExpiredPools(nowMs: number = Date.now()): number {
     let expiredCount = 0;
     for (const pool of this.poolsById.values()) {
@@ -807,19 +372,13 @@ export class CrowdfundPoolService {
         expiredCount += 1;
       }
     }
-    if (expiredCount > 0) {
-      this.persistToDisk();
-    }
+    if (expiredCount > 0) this.persistToDisk();
     return expiredCount;
   }
 
   public listPools(viewerUserId?: string | null, nowMs: number = Date.now()): CrowdfundPool[] {
     this.refreshExpiredPools(nowMs);
-    const statusOrder: Record<PoolStatus, number> = {
-      funding: 0,
-      inscribed: 1,
-      expired: 2,
-    };
+    const statusOrder: Record<PoolStatus, number> = { funding: 0, inscribed: 1, expired: 2 };
     return Array.from(this.poolsById.values())
       .sort((a, b) => {
         if (statusOrder[a.status] !== statusOrder[b.status]) {
@@ -837,8 +396,7 @@ export class CrowdfundPoolService {
   ): CrowdfundPool | null {
     this.refreshExpiredPools(nowMs);
     const pool = this.poolsById.get(poolId);
-    if (!pool) return null;
-    return this.projectPool(pool, viewerUserId);
+    return pool ? this.projectPool(pool, viewerUserId) : null;
   }
 
   public getPoolPledges(poolId: string, nowMs: number = Date.now()): CrowdfundPledge[] {
@@ -850,10 +408,12 @@ export class CrowdfundPoolService {
   }
 
   public createPool(
-    creator: PoolActor,
+    creator: { userId: string; handle: string; displayName: string },
     input: CreatePoolInput,
     nowMs: number = Date.now(),
-  ): CreatePoolResult {
+  ):
+    | { ok: true; pool: CrowdfundPool; quote: LargeFileInscriptionQuote }
+    | { ok: false; statusCode: number; error: string } {
     this.refreshExpiredPools(nowMs);
 
     const creatorUserId = typeof creator.userId === "string" ? creator.userId.trim() : "";
@@ -861,7 +421,7 @@ export class CrowdfundPoolService {
       return { ok: false, statusCode: 400, error: "Valid creator userId is required." };
     }
 
-    const title = typeof input.title === "string" ? sanitizeText(input.title) : "";
+    const title = typeof input.title === "string" ? stripDashes(input.title) : "";
     if (title.length < 3 || title.length > 120) {
       return {
         ok: false,
@@ -871,7 +431,7 @@ export class CrowdfundPoolService {
     }
 
     const description =
-      typeof input.description === "string" ? sanitizeText(input.description) : "";
+      typeof input.description === "string" ? stripDashes(input.description) : "";
     if (description.length < 10 || description.length > 600) {
       return {
         ok: false,
@@ -931,19 +491,15 @@ export class CrowdfundPoolService {
       }
       contentSha256 = cleanedHash;
     } else {
-      contentSha256 = crypto
-        .createHash("sha256")
-        .update(
-          `${creatorUserId}:${title}:${input.fileSizeMb}:${nowMs}:${crypto.randomBytes(8).toString("hex")}`,
-          "utf8",
-        )
-        .digest("hex");
+      contentSha256 = sha256Hex(
+        `${creatorUserId}:${title}:${input.fileSizeMb}:${nowMs}:${crypto.randomBytes(8).toString("hex")}`,
+      );
     }
 
     const quote = quoteLargeFileInscription(input.fileSizeMb);
     const id = `pool_${crypto.randomBytes(8).toString("hex")}`;
-    const creatorHandle = formatHandle(creator.handle);
-    const creatorName = sanitizeText(creator.displayName) || creatorHandle;
+    const creatorHandle = normalizeHandle(creator.handle) || "@member";
+    const creatorName = stripDashes(creator.displayName) || creatorHandle;
     const createdAt = new Date(nowMs).toISOString();
     const deadlineAt = new Date(nowMs + deadlineHours * 3600 * 1000).toISOString();
 
@@ -973,19 +529,27 @@ export class CrowdfundPoolService {
     this.poolsById.set(id, record);
     this.persistToDisk();
 
-    return {
-      ok: true,
-      pool: this.projectPool(record, creatorUserId),
-      quote,
-    };
+    return { ok: true, pool: this.projectPool(record, creatorUserId), quote };
   }
 
   public async pledgeToPool(
-    user: PoolActor,
+    user: { userId: string; handle: string; displayName: string },
     poolId: string,
     amountCents: number,
     nowMs: number = Date.now(),
-  ): Promise<PledgeToPoolResult> {
+  ): Promise<
+    | {
+        ok: true;
+        pool: CrowdfundPool;
+        pledge: CrowdfundPledge;
+        chargedCents: number;
+        requestedCents: number;
+        cappedToRemaining: boolean;
+        graduated: boolean;
+        usage: unknown;
+      }
+    | { ok: false; statusCode: number; error: string }
+  > {
     this.refreshExpiredPools(nowMs);
 
     const userId = typeof user.userId === "string" ? user.userId.trim() : "";
@@ -1040,23 +604,14 @@ export class CrowdfundPoolService {
     const cappedToRemaining = actualCents < amountCents;
     const curve = computePatronCurveShares(pool.raisedCents, actualCents, pool.targetCents);
 
-    // Fail-closed prepaid debit: zero fronted costs
-    const debit = this.ledger.debitExtraCredits(
-      userId,
-      actualCents,
-      `crowdfund-pledge:${pool.id}`,
-    );
+    const debit = this.ledger.debitExtraCredits(userId, actualCents);
     if (!debit.ok) {
-      return {
-        ok: false,
-        statusCode: debit.statusCode,
-        error: debit.error,
-      };
+      return { ok: false, statusCode: debit.statusCode, error: debit.error };
     }
 
     const nowIso = new Date(nowMs).toISOString();
-    const handle = formatHandle(user.handle);
-    const displayName = sanitizeText(user.displayName) || handle;
+    const handle = normalizeHandle(user.handle) || "@member";
+    const displayName = stripDashes(user.displayName) || handle;
     const pledge: CrowdfundPledge = {
       id: `plg_${crypto.randomBytes(8).toString("hex")}`,
       poolId: pool.id,
@@ -1077,7 +632,6 @@ export class CrowdfundPoolService {
 
     let graduated = false;
     if (pool.raisedCents >= pool.targetCents) {
-      // Lock pool immediately before any async inscription callback to prevent races
       const activePledges = pool.pledges.filter((p) => p.status === "active");
       const previousSnapshots = new Map<string, { status: PledgeStatus; updatedAt: string }>(
         activePledges.map((p) => [p.id, { status: p.status, updatedAt: p.updatedAt }]),
@@ -1089,19 +643,13 @@ export class CrowdfundPoolService {
       }
 
       try {
-        const receipt = this.signer?.signInscription
-          ? await this.signer.signInscription({
-              poolId: pool.id,
-              sha256: pool.contentSha256,
-              sizeBytes: pool.sizeBytes,
-              title: pool.title,
-            })
-          : deriveSimulatedInscriptionReceipt({
-              poolId: pool.id,
-              sha256: pool.contentSha256,
-              sizeBytes: pool.sizeBytes,
-              title: pool.title,
-            });
+        const receipt = await this.signer.signInscription({
+          userId,
+          poolId: pool.id,
+          sha256: pool.contentSha256,
+          sizeBytes: pool.sizeBytes,
+          title: pool.title,
+        });
 
         pool.inscribedAt = nowIso;
         pool.inscriptionTxSignature = receipt.txSignature;
@@ -1111,7 +659,6 @@ export class CrowdfundPoolService {
         recomputePoolMetrics(pool);
         graduated = true;
       } catch (err) {
-        // Roll back inscription state and refund the triggering pledge cleanly on signer failure
         pool.status = "funding";
         pool.inscribedAt = undefined;
         pool.inscriptionTxSignature = undefined;
@@ -1130,9 +677,13 @@ export class CrowdfundPoolService {
           actualCents,
           `crowdfund-inscription-rollback:${pool.id}`,
         );
+        const statusCode =
+          err instanceof Error && typeof (err as Error & { statusCode?: number }).statusCode === "number"
+            ? (err as Error & { statusCode?: number }).statusCode!
+            : 500;
         return {
           ok: false,
-          statusCode: 500,
+          statusCode,
           error:
             err instanceof Error
               ? `Inscription signing failed: ${err.message}`
@@ -1159,19 +710,22 @@ export class CrowdfundPoolService {
     user: { userId: string },
     poolId: string,
     nowMs: number = Date.now(),
-  ): WithdrawPledgeResult {
+  ):
+    | {
+        ok: true;
+        pool: CrowdfundPool;
+        refundedCents: number;
+        withdrawnPledgeIds: string[];
+        usage: unknown;
+      }
+    | { ok: false; statusCode: number; error: string } {
     this.refreshExpiredPools(nowMs);
 
     const userId = typeof user.userId === "string" ? user.userId.trim() : "";
-    if (!userId) {
-      return { ok: false, statusCode: 400, error: "Valid userId is required." };
-    }
+    if (!userId) return { ok: false, statusCode: 400, error: "Valid userId is required." };
 
     const pool = this.poolsById.get(poolId);
-    if (!pool) {
-      return { ok: false, statusCode: 404, error: "Pool not found." };
-    }
-
+    if (!pool) return { ok: false, statusCode: 404, error: "Pool not found." };
     if (pool.status === "inscribed") {
       return {
         ok: false,
@@ -1179,7 +733,6 @@ export class CrowdfundPoolService {
         error: "This pool is already permanently inscribed and pledges cannot be withdrawn.",
       };
     }
-
     if (pool.status === "expired") {
       return {
         ok: false,
@@ -1196,7 +749,6 @@ export class CrowdfundPoolService {
       return { ok: false, statusCode: 400, error: "No active pledge found to withdraw." };
     }
 
-    // Atomically mark withdrawn BEFORE crediting ledger to prevent double-withdraw
     const nowIso = new Date(nowMs).toISOString();
     const withdrawnPledgeIds: string[] = [];
     for (const pledge of activePledges) {
@@ -1228,19 +780,22 @@ export class CrowdfundPoolService {
     user: { userId: string },
     poolId: string,
     nowMs: number = Date.now(),
-  ): ClaimExpiredRefundResult {
+  ):
+    | {
+        ok: true;
+        pool: CrowdfundPool;
+        refundedCents: number;
+        refundedPledgeIds: string[];
+        usage: unknown;
+      }
+    | { ok: false; statusCode: number; error: string } {
     this.refreshExpiredPools(nowMs);
 
     const userId = typeof user.userId === "string" ? user.userId.trim() : "";
-    if (!userId) {
-      return { ok: false, statusCode: 400, error: "Valid userId is required." };
-    }
+    if (!userId) return { ok: false, statusCode: 400, error: "Valid userId is required." };
 
     const pool = this.poolsById.get(poolId);
-    if (!pool) {
-      return { ok: false, statusCode: 404, error: "Pool not found." };
-    }
-
+    if (!pool) return { ok: false, statusCode: 404, error: "Pool not found." };
     if (pool.status === "inscribed") {
       return {
         ok: false,
@@ -1248,7 +803,6 @@ export class CrowdfundPoolService {
         error: "This pool was permanently inscribed and is not eligible for expiry refunds.",
       };
     }
-
     if (pool.status !== "expired") {
       return {
         ok: false,
@@ -1265,7 +819,6 @@ export class CrowdfundPoolService {
       return { ok: false, statusCode: 400, error: "No refundable pledge found." };
     }
 
-    // Atomically mark refunded BEFORE crediting ledger (idempotent against double-refund)
     const nowIso = new Date(nowMs).toISOString();
     const refundedPledgeIds: string[] = [];
     for (const pledge of refundablePledges) {
@@ -1290,42 +843,6 @@ export class CrowdfundPoolService {
       refundedCents: refundCents,
       refundedPledgeIds,
       usage,
-    };
-  }
-
-  /**
-   * Local test / demo helper: shifts a funding pool's deadline 1 second into the past
-   * and triggers lazy Clock expiry so 100% refund claiming can be verified immediately.
-   */
-  public simulateExpireForLocalTest(
-    poolId: string,
-    viewerUserId?: string | null,
-    nowMs: number = Date.now(),
-  ): SimulateExpireResult {
-    this.refreshExpiredPools(nowMs);
-
-    const pool = this.poolsById.get(poolId);
-    if (!pool) {
-      return { ok: false, statusCode: 404, error: "Pool not found." };
-    }
-
-    if (pool.status !== "funding") {
-      return {
-        ok: false,
-        statusCode: 400,
-        error:
-          pool.status === "inscribed"
-            ? "Cannot expire a pool that is already inscribed."
-            : "This pool is already expired.",
-      };
-    }
-
-    pool.deadlineAt = new Date(nowMs - 1000).toISOString();
-    this.refreshExpiredPools(nowMs);
-
-    return {
-      ok: true,
-      pool: this.projectPool(pool, viewerUserId),
     };
   }
 }

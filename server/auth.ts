@@ -5,38 +5,28 @@ import type {
   AuthProvider,
   AuthSessionView,
   BillingUsageResponse,
-  CreateSessionRequest,
 } from "../shared/types.js";
 import { isValidX25519PubHex } from "../shared/crypto.js";
-import { StewardPolicyEngine, verifyStewardAuditChain } from "./steward.js";
+import { isValidSolanaPubkey } from "./base58.js";
 import { BillingEngine } from "./billing.js";
+import { fetchPrivyUserSolanaWallet, verifyPrivyJwt } from "./privy.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
+import { sha256Hex } from "./storage.js";
+import { StewardPolicyEngine, verifyStewardAuditChain } from "./steward.js";
 
 export const SESSION_COOKIE_NAME = "iq_pass_session";
-
-export const SEEDED_AVATARS_BY_HANDLE: Record<string, string> = {
-  "@zo": "/avatars/zo.webp",
-  "@mia": "/avatars/mia.webp",
-  "@kai": "/avatars/kai.webp",
-  "@alex": "/avatars/alex.webp",
-  "@blockchan": "/avatars/blockchan.webp",
-};
 
 export interface UserRecord {
   userId: string;
   handle: string;
   displayName: string;
   provider: AuthProvider;
+  privyDid?: string;
+  privySolanaAddress?: string;
   email?: string;
   avatarHue: number;
   avatarUrl?: string;
   deviceDmPublicKeyHex: string | null;
-  createdAt: string;
-}
-
-interface SessionRecord {
-  token: string;
-  userId: string;
   createdAt: string;
 }
 
@@ -51,6 +41,13 @@ export function normalizeHandle(raw: string): string | null {
 function hashToHue(text: string): number {
   const digest = crypto.createHash("sha256").update(text).digest();
   return (digest[0] * 360) >> 8;
+}
+
+function defaultDisplayName(handle: string): string {
+  return handle
+    .slice(1)
+    .replace(/[._-]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export function parseCookies(req: IncomingMessage): Record<string, string> {
@@ -73,12 +70,18 @@ export function parseCookies(req: IncomingMessage): Record<string, string> {
   return out;
 }
 
-export function extractSessionToken(req: IncomingMessage, url?: URL): string | null {
+export function extractBearerToken(req: IncomingMessage): string | null {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.toLowerCase().startsWith("bearer ")) {
     const token = authHeader.slice(7).trim();
     if (token.length > 0) return token;
   }
+  return null;
+}
+
+export function extractSessionToken(req: IncomingMessage, url?: URL): string | null {
+  const bearer = extractBearerToken(req);
+  if (bearer) return bearer;
   const cookies = parseCookies(req);
   if (cookies[SESSION_COOKIE_NAME]) {
     return cookies[SESSION_COOKIE_NAME];
@@ -107,29 +110,86 @@ export function clearSessionCookie(res: ServerResponse): void {
 export class AuthService {
   private readonly usersById = new Map<string, UserRecord>();
   private readonly userIdByHandle = new Map<string, string>();
-  private readonly sessionsByToken = new Map<string, SessionRecord>();
+  private readonly userIdByPrivyDid = new Map<string, string>();
+  private readonly sessionsByToken = new Map<
+    string,
+    { token: string; userId: string; createdAt: string }
+  >();
   private readonly steward: StewardPolicyEngine;
   private readonly billing: BillingEngine;
   private readonly relayer: GaslessSponsorRelayer;
+  private readonly explicitPrivyAppId?: string | null;
+  private readonly explicitPrivyAppSecret?: string | null;
+  private readonly explicitPrivyJwksUrl?: string | null;
 
   constructor(
     steward: StewardPolicyEngine,
     billing: BillingEngine,
     relayer: GaslessSponsorRelayer,
+    options?: {
+      privyAppId?: string | null;
+      privyAppSecret?: string | null;
+      privyJwksUrl?: string | null;
+    },
   ) {
     this.steward = steward;
     this.billing = billing;
     this.relayer = relayer;
+    this.explicitPrivyAppId = options?.privyAppId;
+    this.explicitPrivyAppSecret = options?.privyAppSecret;
+    this.explicitPrivyJwksUrl = options?.privyJwksUrl;
   }
 
-  public createOrSignIn(
-    req: CreateSessionRequest,
-  ): { ok: true; token: string; user: UserRecord; session: AuthSessionView; billing: BillingUsageResponse } | { ok: false; error: string } {
-    const provider: AuthProvider =
-      req.provider === "apple" || req.provider === "passkey" || req.provider === "email"
-        ? req.provider
-        : "apple";
+  public getPrivyAppId(): string | null {
+    const raw =
+      this.explicitPrivyAppId !== undefined ? this.explicitPrivyAppId : process.env.PRIVY_APP_ID;
+    return raw && raw.trim().length > 0 ? raw.trim() : null;
+  }
 
+  private getPrivyAppSecret(): string | null {
+    const raw =
+      this.explicitPrivyAppSecret !== undefined
+        ? this.explicitPrivyAppSecret
+        : process.env.PRIVY_APP_SECRET;
+    return raw && raw.trim().length > 0 ? raw.trim() : null;
+  }
+
+  public isPrivyEnabled(): boolean {
+    return this.getPrivyAppId() !== null;
+  }
+
+  private issueSession(user: UserRecord): {
+    ok: true;
+    token: string;
+    user: UserRecord;
+    session: AuthSessionView;
+    billing: BillingUsageResponse;
+  } {
+    const token = `iqs_${crypto.randomBytes(24).toString("hex")}`;
+    this.sessionsByToken.set(token, {
+      token,
+      userId: user.userId,
+      createdAt: new Date().toISOString(),
+    });
+    const billing = this.billing.getUsage(user.userId);
+    const session = this.toSessionView(user, billing);
+    return { ok: true, token, user, session, billing };
+  }
+
+  public createOrSignIn(req: {
+    handle: string;
+    displayName?: string;
+    email?: string;
+    dmPublicKeyHex?: string;
+  }):
+    | {
+        ok: true;
+        token: string;
+        user: UserRecord;
+        session: AuthSessionView;
+        billing: BillingUsageResponse;
+      }
+    | { ok: false; error: string } {
     const handle = normalizeHandle(typeof req.handle === "string" ? req.handle : "");
     if (!handle) {
       return {
@@ -160,37 +220,166 @@ export class AuthService {
       const cleanName =
         typeof req.displayName === "string" && req.displayName.trim().length > 0
           ? req.displayName.trim().slice(0, 48)
-          : handle.slice(1).replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+          : defaultDisplayName(handle);
 
       user = {
         userId,
         handle,
         displayName: cleanName,
-        provider,
+        provider: "steward-local",
         email: typeof req.email === "string" ? req.email.trim().slice(0, 120) : undefined,
         avatarHue: hashToHue(handle),
-        avatarUrl: SEEDED_AVATARS_BY_HANDLE[handle.toLowerCase()],
         deviceDmPublicKeyHex: req.dmPublicKeyHex ? req.dmPublicKeyHex.toLowerCase() : null,
         createdAt: new Date().toISOString(),
       };
       this.usersById.set(userId, user);
       this.userIdByHandle.set(handle, userId);
 
-      // Provision AES-256-GCM sealed Steward policy wallet behind the scenes (inactive / 0 fronted cost until subscribed)
       this.steward.provisionUserVault(userId, handle, null);
       this.billing.initializeUser(userId, null);
     }
 
-    const token = `iqs_${crypto.randomBytes(24).toString("hex")}`;
-    this.sessionsByToken.set(token, {
-      token,
-      userId: user.userId,
-      createdAt: new Date().toISOString(),
-    });
+    return this.issueSession(user);
+  }
 
-    const billing = this.billing.getUsage(user.userId);
-    const session = this.toSessionView(user, billing);
-    return { ok: true, token, user, session, billing };
+  public async signInWithPrivy(input: {
+    token: string;
+    handle?: string;
+    displayName?: string;
+    solanaAddress?: string;
+    dmPublicKeyHex?: string;
+  }): Promise<
+    | {
+        ok: true;
+        token: string;
+        user: UserRecord;
+        session: AuthSessionView;
+        billing: BillingUsageResponse;
+      }
+    | { ok: false; statusCode: number; error: string }
+  > {
+    const appId = this.getPrivyAppId();
+    if (!appId) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: "Privy authentication is not configured (PRIVY_APP_ID is unset).",
+      };
+    }
+
+    const rawToken = typeof input.token === "string" ? input.token.trim() : "";
+    if (!rawToken) {
+      return { ok: false, statusCode: 400, error: "Missing Privy JWT token." };
+    }
+
+    if (input.dmPublicKeyHex !== undefined && !isValidX25519PubHex(input.dmPublicKeyHex)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: "Invalid dmPublicKeyHex (expected 64-character hex X25519 public key).",
+      };
+    }
+
+    if (
+      input.solanaAddress !== undefined &&
+      input.solanaAddress.trim().length > 0 &&
+      !isValidSolanaPubkey(input.solanaAddress.trim())
+    ) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: "Invalid Solana wallet address.",
+      };
+    }
+
+    const verified = await verifyPrivyJwt(rawToken, {
+      appId,
+      jwksUrl: this.explicitPrivyJwksUrl || undefined,
+    });
+    if (!verified.ok) {
+      return { ok: false, statusCode: 401, error: verified.error };
+    }
+
+    let linkedSolanaAddress = verified.solanaAddress;
+    if (!linkedSolanaAddress) {
+      const appSecret = this.getPrivyAppSecret();
+      if (appSecret) {
+        linkedSolanaAddress = await fetchPrivyUserSolanaWallet(verified.sub, appId, appSecret);
+      }
+    }
+    if (!linkedSolanaAddress && input.solanaAddress && isValidSolanaPubkey(input.solanaAddress.trim())) {
+      linkedSolanaAddress = input.solanaAddress.trim();
+    }
+
+    let user: UserRecord | undefined;
+    const existingByDid = this.userIdByPrivyDid.get(verified.sub);
+    if (existingByDid) {
+      user = this.usersById.get(existingByDid);
+    }
+
+    if (user) {
+      if (input.displayName && input.displayName.trim().length > 0) {
+        user.displayName = input.displayName.trim().slice(0, 48);
+      }
+      if (input.dmPublicKeyHex && isValidX25519PubHex(input.dmPublicKeyHex)) {
+        user.deviceDmPublicKeyHex = input.dmPublicKeyHex.toLowerCase();
+      }
+      if (linkedSolanaAddress) {
+        user.privySolanaAddress = linkedSolanaAddress;
+        this.steward.linkPrivySolanaAddress(user.userId, linkedSolanaAddress);
+      }
+      return this.issueSession(user);
+    }
+
+    let handle: string | null = null;
+    if (typeof input.handle === "string" && input.handle.trim().length > 0) {
+      handle = normalizeHandle(input.handle);
+      if (!handle) {
+        return {
+          ok: false,
+          statusCode: 400,
+          error: "Choose a valid handle (2 to 24 letters, numbers, dots, underscores, or hyphens).",
+        };
+      }
+      if (this.userIdByHandle.has(handle)) {
+        return {
+          ok: false,
+          statusCode: 409,
+          error: `Handle ${handle} is already claimed.`,
+        };
+      }
+    } else {
+      const suffix = sha256Hex(verified.sub).slice(0, 8);
+      handle = `@u_${suffix}`;
+    }
+
+    const userId = `usr_${crypto.randomBytes(10).toString("hex")}`;
+    const cleanName =
+      typeof input.displayName === "string" && input.displayName.trim().length > 0
+        ? input.displayName.trim().slice(0, 48)
+        : defaultDisplayName(handle);
+
+    user = {
+      userId,
+      handle,
+      displayName: cleanName,
+      provider: "privy",
+      privyDid: verified.sub,
+      ...(linkedSolanaAddress ? { privySolanaAddress: linkedSolanaAddress } : {}),
+      email: verified.email,
+      avatarHue: hashToHue(handle),
+      deviceDmPublicKeyHex: input.dmPublicKeyHex ? input.dmPublicKeyHex.toLowerCase() : null,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.usersById.set(userId, user);
+    this.userIdByHandle.set(handle, userId);
+    this.userIdByPrivyDid.set(verified.sub, userId);
+
+    this.steward.provisionUserVault(userId, handle, null, linkedSolanaAddress);
+    this.billing.initializeUser(userId, null);
+
+    return this.issueSession(user);
   }
 
   public getUserFromRequest(req: IncomingMessage, url?: URL): UserRecord | null {
@@ -262,6 +451,12 @@ export class AuthService {
     return vault ? vault.x25519PublicKeyHex : "";
   }
 
+  public getEffectiveSolanaAddress(user: UserRecord): string {
+    if (user.privySolanaAddress) return user.privySolanaAddress;
+    const vault = this.steward.getVault(user.userId);
+    return vault?.linkedPrivySolanaAddress || vault?.solanaAddress || "";
+  }
+
   public toSessionView(user: UserRecord, usageOverride?: BillingUsageResponse): AuthSessionView {
     const usage = usageOverride ?? this.billing.getUsage(user.userId);
     return {
@@ -288,7 +483,6 @@ export class AuthService {
     const entries = this.steward.getAuditLog(user.userId);
     const approvedCount = entries.filter((e) => e.decision === "ALLOW").length;
     const blockedCount = entries.filter((e) => e.decision === "DENY").length;
-    const allSignaturesValid = verifyStewardAuditChain(entries);
 
     return {
       steward: {
@@ -297,7 +491,8 @@ export class AuthService {
         vaultId: vault.vaultId,
         keyStorage: "aes-256-gcm-sealed",
         plaintextKeysExposed: false,
-        solanaAddress: vault.solanaAddress,
+        solanaAddress: vault.linkedPrivySolanaAddress || vault.solanaAddress,
+        ...(user.privyDid ? { privyDid: user.privyDid } : {}),
         ed25519PublicKeyHex: vault.ed25519PublicKeyHex,
         x25519PublicKeyHex: vault.x25519PublicKeyHex,
         deviceDmPublicKeyHex: this.getEffectiveDmPublicKeyHex(user),
@@ -307,14 +502,14 @@ export class AuthService {
       treasurySponsor: {
         feePayerAddress: this.relayer.sponsorAddress,
         userSolBalanceRequired: 0,
-        mode: "local-dry-run",
-        broadcastToMainnet: false,
+        mode: this.relayer.getMode(),
+        broadcastToMainnet: this.relayer.isBroadcastConfigured(),
       },
       auditSummary: {
         totalEntries: entries.length,
         approvedCount,
         blockedCount,
-        allSignaturesValid,
+        allSignaturesValid: verifyStewardAuditChain(entries),
         policyAuthorityPublicKeyHex: this.steward.authorityPublicKeyHex,
       },
       recentAudit: [...entries].reverse().slice(0, 50),

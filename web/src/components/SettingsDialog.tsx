@@ -36,7 +36,6 @@ interface SettingsDialogProps {
   inline?: boolean
   session: AuthSessionView | null
   onSignOut: () => Promise<void>
-  onOpenOnboarding: () => void
   onOpenChange: (open: boolean) => void
 }
 
@@ -45,7 +44,6 @@ export function SettingsDialog({
   inline = false,
   session,
   onSignOut,
-  onOpenOnboarding,
   onOpenChange,
 }: SettingsDialogProps) {
   const passphraseId = useId()
@@ -192,7 +190,8 @@ export function SettingsDialog({
                       <div className="min-w-0">
                         <p className="truncate text-[15px] font-bold">{session.displayName}</p>
                         <p className="truncate text-[12px] opacity-70">
-                          {session.handle} · Signed in with {session.provider}
+                          {session.handle} ·{' '}
+                          {session.provider === 'privy' ? 'Privy' : 'Local Steward Vault'}
                         </p>
                       </div>
                     </div>
@@ -209,20 +208,7 @@ export function SettingsDialog({
                     </button>
                   </div>
                 ) : (
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[13px] font-medium">Not signed in yet</p>
-                    <GlassButton
-                      size="sm"
-                      material="tinted"
-                      onClick={() => {
-                        onOpenChange(false)
-                        onOpenOnboarding()
-                      }}
-                      className="bg-[#0071e3] text-white"
-                    >
-                      Sign in
-                    </GlassButton>
-                  </div>
+                  <p className="text-[13px] font-medium">Not signed in yet</p>
                 )}
               </div>
 
@@ -275,16 +261,22 @@ export function SettingsDialog({
                         <dt className="font-sans text-[10px] uppercase opacity-60">Solana Ed25519 Address</dt>
                         <dd className="break-all">{advanced.steward.solanaAddress}</dd>
                       </div>
+                      {advanced.steward.privyDid && (
+                        <div>
+                          <dt className="font-sans text-[10px] uppercase opacity-60">Privy DID</dt>
+                          <dd className="break-all">{advanced.steward.privyDid}</dd>
+                        </div>
+                      )}
                       <div>
                         <dt className="font-sans text-[10px] uppercase opacity-60">Fee Payer Sponsor (0 SOL needed)</dt>
                         <dd className="break-all">{advanced.treasurySponsor.feePayerAddress}</dd>
                       </div>
                       <div className="flex flex-wrap gap-2 pt-1 font-sans text-[11px]">
                         <span className="rounded-full bg-current/8 px-2 py-0.5">
-                          Mode: {advanced.steward.mode}
+                          Steward: {advanced.steward.mode}
                         </span>
                         <span className="rounded-full bg-current/8 px-2 py-0.5">
-                          Mainnet broadcast: off
+                          Broadcast: {advanced.treasurySponsor.broadcastToMainnet ? 'mainnet live' : advanced.treasurySponsor.mode}
                         </span>
                       </div>
                     </dl>

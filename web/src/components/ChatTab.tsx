@@ -29,7 +29,6 @@ interface ChatTabProps {
   onSendMessage: (peer: ChatContact, plaintext: string) => Promise<void>
   onStartChatByHandle: (handle: string) => Promise<void>
   onOpenProfile: (handle: string) => void
-  onNeedAuth: () => void
   onNeedSubscribe: () => void
 }
 
@@ -50,7 +49,6 @@ export function ChatTab({
   onSendMessage,
   onStartChatByHandle,
   onOpenProfile,
-  onNeedAuth,
   onNeedSubscribe,
 }: ChatTabProps) {
   const messageInputId = useId()
@@ -126,24 +124,7 @@ export function ChatTab({
   }, [activeConversation?.messages.length, selectedPeerHandle])
 
   if (!session) {
-    return (
-      <div className="mx-auto flex h-full w-full max-w-md flex-col items-center justify-center px-6 pb-24 text-center">
-        <span className="flex size-12 items-center justify-center rounded-full bg-[var(--surface-elevated)] text-[var(--ink-primary)]">
-          <Lock className="size-5" aria-hidden="true" />
-        </span>
-        <h2 className="mt-4 text-[18px] font-semibold tracking-tight">Private Messages</h2>
-        <p className="mt-1.5 text-[14px] leading-relaxed text-[var(--ink-secondary)]">
-          Sign in with Apple or Passkey for end-to-end encrypted chats locked directly on your device.
-        </p>
-        <button
-          type="button"
-          onClick={onNeedAuth}
-          className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ink-primary)] px-6 text-[14px] font-medium text-[var(--ink-inverse)] transition-opacity hover:opacity-90"
-        >
-          Continue to Chat
-        </button>
-      </div>
-    )
+    return null
   }
 
   const handleSubmit = async (event: FormEvent, peer: ChatContact) => {
@@ -243,7 +224,7 @@ export function ChatTab({
                 type="text"
                 value={newHandleInput}
                 onChange={(e) => setNewHandleInput(e.target.value)}
-                placeholder="Message @handle (e.g. @zo)"
+                placeholder="Message @handle"
                 autoComplete="off"
                 className="min-h-[34px] min-w-0 flex-1 rounded-full border border-white/10 bg-black px-3 text-[13px] text-white placeholder:text-[#8e8e98] focus:border-white/30 focus:outline-none"
               />
@@ -254,18 +235,6 @@ export function ChatTab({
               >
                 Open
               </button>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {['@zo', '@mia', '@kai', '@alex'].map((h) => (
-                <button
-                  key={h}
-                  type="button"
-                  onClick={() => void handleStartDirectChat(h)}
-                  className="rounded-full border border-white/10 bg-[#141417] px-2.5 py-1 text-[11.5px] font-medium text-white/85 hover:border-white/25 hover:text-white"
-                >
-                  {h}
-                </button>
-              ))}
             </div>
           </form>
         )}
@@ -291,6 +260,11 @@ export function ChatTab({
             <p className="mt-2.5 text-[14px] font-semibold">
               {searchQuery ? 'No matching chats' : 'No conversations yet'}
             </p>
+            {!searchQuery && (
+              <p className="mt-1 text-[12.5px] text-[#8e8e98]">
+                Start an end-to-end encrypted chat with any registered @handle.
+              </p>
+            )}
           </div>
         ) : (
           <ul role="list" className="w-full">

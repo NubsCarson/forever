@@ -32,14 +32,13 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
 
   it("seals Ed25519 and X25519 keys in AES-256-GCM with zero plaintext key exposure and 0 cap when inactive", () => {
     const steward = new StewardPolicyEngine({ vaultSecret: "test-vault-secret-12345" });
-    const vault = steward.provisionUserVault("usr_1", "@alex", null);
+    const vault = steward.provisionUserVault("usr_1", "@tester", null);
 
     assert.equal(decodeBase58(vault.solanaAddress).length, 32);
     assert.match(vault.ed25519PublicKeyHex, /^[0-9a-f]{64}$/);
     assert.match(vault.x25519PublicKeyHex, /^[0-9a-f]{64}$/);
     assert.ok(vault.sealedPrivateMaterial.ciphertextHex.length > 64);
 
-    // Ensure no raw private key field exists anywhere in serialized vault
     const serialized = JSON.stringify(vault);
     assert.equal(serialized.includes("ed25519SeedHex"), false);
     assert.equal(serialized.includes("x25519SeedHex"), false);
@@ -49,7 +48,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     assert.equal(vault.policy.maxRentPerTxLamports, 0);
     assert.equal(vault.policy.monthlySpendCapLamports, 0);
 
-    // Verify prepaid positive-margin plan policy caps
     assert.deepEqual(PLAN_POLICY_CAPS.forever, {
       maxRentPerTxLamports: 5_000_000,
       monthlySpendCapLamports: 12_000_000,
@@ -68,7 +66,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     const steward = new StewardPolicyEngine({ vaultSecret: "policy-test-secret" });
     steward.provisionUserVault("usr_policy", "@tester", "forever");
 
-    // 1. Block System Program
     const sysDeny = await steward.evaluatePolicy({
       userId: "usr_policy",
       action: "sol.transfer",
@@ -79,7 +76,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     assert.equal(sysDeny.decision, "DENY");
     assert.equal(sysDeny.ruleId, "program-not-allowlisted");
 
-    // 2. Block SPL Token & Token-2022 programs
     for (const badProgram of [SPL_TOKEN_PROGRAM_ID, SPL_TOKEN_2022_PROGRAM_ID, "not-a-pubkey"]) {
       const denied = await steward.evaluatePolicy({
         userId: "usr_policy",
@@ -90,7 +86,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
       assert.equal(denied.decision, "DENY");
     }
 
-    // 3. Block native lamports transfer even when programId is IQ Code-In
     const transferDeny = await steward.evaluatePolicy({
       userId: "usr_policy",
       action: "feed.post",
@@ -100,7 +95,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     assert.equal(transferDeny.allowed, false);
     assert.equal(transferDeny.ruleId, "transfer-blocked");
 
-    // 4. Block inactive subscription fail-closed
     const inactiveDeny = await steward.evaluatePolicy({
       userId: "usr_policy",
       action: "feed.post",
@@ -111,7 +105,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     assert.equal(inactiveDeny.allowed, false);
     assert.equal(inactiveDeny.ruleId, "no-active-subscription");
 
-    // 5. Block over-quota action
     const quotaDeny = await steward.evaluatePolicy({
       userId: "usr_policy",
       action: "feed.post",
@@ -122,7 +115,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     assert.equal(quotaDeny.allowed, false);
     assert.equal(quotaDeny.ruleId, "plan-quota-exceeded");
 
-    // 6. Block per-tx rent cap exceeded (> 5,000,000 lamports on Forever plan)
     const perTxDeny = await steward.evaluatePolicy({
       userId: "usr_policy",
       action: "vault.upload",
@@ -132,7 +124,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     assert.equal(perTxDeny.allowed, false);
     assert.equal(perTxDeny.ruleId, "per-tx-rent-cap-exceeded");
 
-    // 7. Block monthly spend cap exceeded after cumulative allowed spends (12,000,000 lamports cap)
     const allow1 = await steward.evaluatePolicy({
       userId: "usr_policy",
       action: "vault.upload",
@@ -160,7 +151,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     assert.equal(monthlyDeny.allowed, false);
     assert.equal(monthlyDeny.ruleId, "monthly-spend-cap-exceeded");
 
-    // 8. Prepaid Extra Credits top-up raises Steward monthlySpendCapLamports with signed ALLOW audit
     const topupAudit = steward.addExtraCreditsCap(
       "usr_policy",
       15_000_000,
@@ -171,7 +161,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     assert.equal(verifyStewardAuditEntry(topupAudit), true);
     assert.equal(steward.getVault("usr_policy")?.policy.monthlySpendCapLamports, 27_000_000);
 
-    // Now the 3,000,000 lamport write succeeds under the expanded prepaid cap
     const allowAfterTopup = await steward.evaluatePolicy({
       userId: "usr_policy",
       action: "vault.upload",
@@ -181,12 +170,10 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     });
     assert.equal(allowAfterTopup.allowed, true);
 
-    // 9. Verify cryptographic Ed25519 signatures and hash-chain across ALL entries
     const entries = steward.getAuditLog("usr_policy");
     assert.ok(entries.length >= 12);
     assert.equal(verifyStewardAuditChain(entries), true);
 
-    // 10. Tampering with ANY audit entry breaks cryptographic verification immediately
     const tampered = { ...entries[1], decision: "ALLOW" as const };
     assert.equal(verifyStewardAuditEntry(tampered), false);
 
@@ -209,7 +196,6 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
     assert.equal(encryptedBackup.solanaAddress, vault.solanaAddress);
     assert.equal(verifyStewardAuditEntry(auditEntry), true);
 
-    // Decrypt using standard PBKDF2-SHA256 + AES-256-GCM
     const key = crypto.pbkdf2Sync(
       "correct horse battery staple",
       Buffer.from(encryptedBackup.saltHex, "hex"),
@@ -226,7 +212,9 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
       Buffer.from(encryptedBackup.ivHex, "hex"),
     );
     decipher.setAuthTag(tag);
-    const plain = JSON.parse(Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8"));
+    const plain = JSON.parse(
+      Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8"),
+    );
     assert.equal(plain.solanaAddress, vault.solanaAddress);
     assert.match(plain.ed25519SeedHex, /^[0-9a-f]{64}$/);
   });
@@ -249,13 +237,12 @@ describe("Base58 & Steward Policy Wallet Engine", () => {
   });
 });
 
-describe("Gasless Solana Sponsor Relayer Simulator", () => {
-  it("builds dual-signed Solana IQ Code-In tx envelopes with 0 user SOL and 0 mainnet calls", async () => {
+describe("Gasless Solana Sponsor Relayer (Dry-Run Mode)", () => {
+  it("builds dual-signed Solana IQ Code-In tx envelopes with 0 user SOL and 0 mainnet calls when dryRun=true", async () => {
     const steward = new StewardPolicyEngine({ vaultSecret: "relayer-secret" });
-    const vault = steward.provisionUserVault("usr_relayer", "@alex", "forever");
-    const relayer = new GaslessSponsorRelayer(steward);
+    const vault = steward.provisionUserVault("usr_relayer", "@relayer_user", "forever");
+    const relayer = new GaslessSponsorRelayer(steward, { dryRun: true });
 
-    // Spy on globalThis.fetch to prove 0 network / mainnet RPC calls happen
     const origFetch = globalThis.fetch;
     let fetchCalls = 0;
     globalThis.fetch = (async () => {
@@ -288,7 +275,6 @@ describe("Gasless Solana Sponsor Relayer Simulator", () => {
       assert.notEqual(receipt.feePayer, receipt.authorAddress);
       assert.equal(verifyStewardAuditEntry(receipt.auditEntry), true);
 
-      // Independently parse & verify binary Solana legacy tx wire format and BOTH Ed25519 signatures
       const parsed = verifySerializedSolanaTx(receipt.serializedTxBase64);
       assert.equal(parsed.numSignatures, 2);
       assert.equal(parsed.feePayerAddress, relayer.sponsorAddress);
@@ -297,7 +283,6 @@ describe("Gasless Solana Sponsor Relayer Simulator", () => {
       assert.equal(parsed.feePayerSigValid, true);
       assert.equal(parsed.authorSigValid, true);
 
-      // Prove relayer refuses to sign when targeting non-IQ program
       const blocked = await relayer.sponsorCodeInAction({
         userId: "usr_relayer",
         action: "sol.transfer",
@@ -308,10 +293,9 @@ describe("Gasless Solana Sponsor Relayer Simulator", () => {
       assert.equal(blocked.ok, false);
       if (!blocked.ok) {
         assert.equal(blocked.statusCode, 403);
-        assert.equal(blocked.auditEntry.decision, "DENY");
+        assert.equal(blocked.auditEntry?.decision, "DENY");
       }
 
-      // Prove relayer returns 402 when inactiveSubscriptionReason is set
       const inactiveBlocked = await relayer.sponsorCodeInAction({
         userId: "usr_relayer",
         action: "feed.post",
@@ -322,7 +306,7 @@ describe("Gasless Solana Sponsor Relayer Simulator", () => {
       assert.equal(inactiveBlocked.ok, false);
       if (!inactiveBlocked.ok) {
         assert.equal(inactiveBlocked.statusCode, 402);
-        assert.equal(inactiveBlocked.auditEntry.ruleId, "no-active-subscription");
+        assert.equal(inactiveBlocked.auditEntry?.ruleId, "no-active-subscription");
       }
 
       assert.equal(fetchCalls, 0);

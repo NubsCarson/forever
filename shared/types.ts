@@ -1,10 +1,17 @@
-export type AuthProvider = "apple" | "passkey" | "email";
+export type AuthProvider = "privy" | "steward-local";
 
 export type PlanId = "forever" | "plus" | "pro";
 
 export type SubscriptionStatus = "inactive" | "active";
 
 export type CreditPackId = "credits_5" | "credits_10" | "credits_25";
+
+export interface AuthConfigResponse {
+  privyEnabled: boolean;
+  privyAppId: string | null;
+  billingEnabled: boolean;
+  broadcastEnabled: boolean;
+}
 
 export interface AuthSessionView {
   userId: string;
@@ -19,14 +26,6 @@ export interface AuthSessionView {
   subscriptionStatus: SubscriptionStatus;
   isSubscribed: boolean;
   createdAt: string;
-}
-
-export interface CreateSessionRequest {
-  provider: AuthProvider;
-  handle: string;
-  displayName?: string;
-  email?: string;
-  dmPublicKeyHex?: string;
 }
 
 export interface SubscriptionPlan {
@@ -54,30 +53,6 @@ export interface ExtraCreditPack {
   priceDisplay: string;
   summary: string;
   popular?: boolean;
-}
-
-export interface TopUpRequest {
-  packId: CreditPackId;
-  applePayToken: string;
-  cardLast4?: string;
-  biometricVerified?: boolean;
-}
-
-export interface TopUpReceipt {
-  receiptId: string;
-  packId: CreditPackId;
-  packName: string;
-  amountUsd: number;
-  amountDisplay: string;
-  cardLabel: string;
-  biometricVerified: boolean;
-  paymentMethod: "Apple Pay" | "Stripe";
-  processedAt: string;
-  mode: "local-simulated" | "stripe-verified";
-}
-
-export interface ExtraUsagePreferenceRequest {
-  enabled: boolean;
 }
 
 export interface BillingUsageResponse {
@@ -109,24 +84,10 @@ export interface BillingUsageResponse {
   usingExtraCredits: boolean;
 }
 
-export interface ApplePayRequest {
-  planId: PlanId;
-  applePayToken: string;
-  cardLast4?: string;
-  biometricVerified?: boolean;
-}
-
-export interface ApplePayReceipt {
-  receiptId: string;
-  planId: PlanId;
-  planName: string;
-  amountUsd: number;
-  amountDisplay: string;
-  cardLabel: string;
-  biometricVerified: boolean;
-  paymentMethod: "Apple Pay" | "Stripe";
-  processedAt: string;
-  mode: "local-simulated" | "stripe-verified";
+export interface StripeCheckoutResponse {
+  ok: true;
+  sessionId: string;
+  url: string;
 }
 
 export interface StripeWebhookResponse {
@@ -177,14 +138,6 @@ export interface StewardAuditEntry {
   signatureHex: string;
 }
 
-export interface StewardEvaluateRequest {
-  action: string;
-  programId: string;
-  estimatedRentLamports?: number;
-  lamportsTransfer?: number;
-  payloadBytes?: number;
-}
-
 export interface StewardEvaluateResponse {
   allowed: boolean;
   decision: "ALLOW" | "DENY";
@@ -205,9 +158,10 @@ export interface RelayerReceipt {
   contentSha256: string;
   serializedTxBase64: string;
   signaturesVerified: true;
-  mode: "local-dry-run";
-  network: "solana-mainnet-simulated";
-  broadcasted: false;
+  mode: "local-dry-run" | "live-broadcast";
+  network: "solana-mainnet-simulated" | "solana-mainnet";
+  broadcasted: boolean;
+  broadcastEndpoint?: "iq-sender" | "solana-rpc";
   createdAt: string;
   auditEntry: StewardAuditEntry;
 }
@@ -232,6 +186,7 @@ export interface AccountAdvancedResponse {
     keyStorage: "aes-256-gcm-sealed";
     plaintextKeysExposed: false;
     solanaAddress: string;
+    privyDid?: string;
     ed25519PublicKeyHex: string;
     x25519PublicKeyHex: string;
     deviceDmPublicKeyHex: string;
@@ -241,8 +196,8 @@ export interface AccountAdvancedResponse {
   treasurySponsor: {
     feePayerAddress: string;
     userSolBalanceRequired: 0;
-    mode: "local-dry-run";
-    broadcastToMainnet: false;
+    mode: "local-dry-run" | "live-broadcast";
+    broadcastToMainnet: boolean;
   };
   auditSummary: {
     totalEntries: number;
@@ -267,7 +222,7 @@ export interface FeedComment {
   createdAt: string;
   subscriberVerified?: boolean;
   provenance: {
-    source: "live-gateway" | "local-permanent";
+    source: "live-gateway" | "solana-mainnet" | "local-dry-run";
     txSignature: string;
     contentSha256?: string;
     receiptId?: string;
@@ -300,7 +255,7 @@ export interface FeedPost {
   likedByMe?: boolean;
   isOwnPost?: boolean;
   provenance: {
-    source: "live-gateway" | "local-permanent";
+    source: "live-gateway" | "solana-mainnet" | "local-dry-run";
     txSignature: string;
     contentSha256?: string;
     receiptId?: string;
@@ -366,6 +321,7 @@ export interface WatchVideo {
   localStreamUrl?: string;
   posterUrl?: string;
   posterDataUrl?: string;
+  signerAddress?: string;
   accentHue: number;
   savedForever: true;
   publishedAt: string;
@@ -403,7 +359,6 @@ export interface ChatContact {
   avatarHue: number;
   avatarUrl?: string;
   dmPublicKeyHex: string;
-  isDemoPeer: boolean;
   online: boolean;
 }
 
@@ -444,10 +399,6 @@ export interface VaultItem {
 
 export type BoostAmountCents = 25 | 100 | 500;
 
-export interface BoostPostRequest {
-  amountCents?: BoostAmountCents;
-}
-
 export interface BoostPostResponse {
   ok: true;
   postId: string;
@@ -487,22 +438,6 @@ export interface CreatorEarningsClaimResponse {
   earnings: CreatorEarningsResponse;
   usage: BillingUsageResponse;
 }
-
-export interface MonthlySubscriberPoolSummary {
-  activeSubscribers: number;
-  monthlyNetRevenueCents: number;
-  creatorPoolCents: number;
-}
-
-export type ExtraCreditsDebitResult =
-  | { ok: true; usage: BillingUsageResponse }
-  | {
-      ok: false;
-      statusCode: 402;
-      error: string;
-      requiredCents: number;
-      availableCents: number;
-    };
 
 export type PoolCategory = "Video" | "Music" | "Model" | "Archive";
 export type PoolStatus = "funding" | "inscribed" | "expired";
@@ -629,9 +564,4 @@ export interface RefundPoolResponse {
   refundedCents: number;
   refundedPledgeIds: string[];
   usage: BillingUsageResponse;
-}
-
-export interface SimulateExpirePoolResponse {
-  ok: true;
-  pool: CrowdfundPool;
 }

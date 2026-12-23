@@ -8,14 +8,8 @@ import type {
   FeedComment,
   FeedPost,
 } from '@/lib/types'
-import { formatCentsUsd, formatRelativeTime } from './PostCard'
+import { BOOST_OPTIONS, formatCentsUsd, formatRelativeTime } from './PostCard'
 import { UserAvatar } from './UserAvatar'
-
-const BOOST_OPTIONS: readonly { label: string; cents: BoostAmountCents }[] = [
-  { label: '$0.25', cents: 25 },
-  { label: '$1', cents: 100 },
-  { label: '$5', cents: 500 },
-]
 
 interface PostThreadViewProps {
   postId: string
@@ -28,7 +22,6 @@ interface PostThreadViewProps {
   onBoost?: (postId: string, amountCents: BoostAmountCents) => Promise<void>
   onShare: (post: FeedPost) => void
   onCommentCreated: (postId: string, commentsCount: number, usage: BillingUsageResponse) => void
-  onNeedAuth: () => void
   onNeedSubscribe: (tab?: 'plans' | 'credits') => void
 }
 
@@ -53,7 +46,6 @@ export function PostThreadView({
   onBoost,
   onShare,
   onCommentCreated,
-  onNeedAuth,
   onNeedSubscribe,
 }: PostThreadViewProps) {
   const replyInputId = useId()
@@ -134,11 +126,7 @@ export function PostThreadView({
   const handleSubmitReply = async (event: FormEvent) => {
     event.preventDefault()
     const text = draft.trim()
-    if (!text) return
-    if (!session) {
-      onNeedAuth()
-      return
-    }
+    if (!text || !session) return
 
     setError(null)
     setSubmitting(true)
@@ -495,15 +483,7 @@ export function PostThreadView({
           </div>
         )}
 
-        {!session ? (
-          <button
-            type="button"
-            onClick={onNeedAuth}
-            className="flex min-h-[40px] w-full items-center justify-center rounded-full border border-white/15 bg-[#121214] text-[13px] font-semibold text-white transition-colors hover:bg-[#1a1a1e]"
-          >
-            Sign in to reply to {activePost?.authorHandle || 'this post'}
-          </button>
-        ) : (
+        {session && (
           <div className="flex items-center gap-2">
             <label htmlFor={replyInputId} className="visually-hidden">
               Reply to {activePost?.authorHandle || 'post'}

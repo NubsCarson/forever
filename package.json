@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Local-only zero-crypto IQ mobile super-app backend with Steward policy engine, Apple Pay credits, gasless Solana dry-run sponsoring, and fail-closed E2E encrypted messaging.",
+  "description": "Zero-dependency Forever mobile PWA backend with Privy ES256 JWKS auth, Steward policy engine, Stripe Checkout and HMAC webhooks, Solana JSON-RPC sponsoring, and fail-closed E2E encrypted messaging.",
   "scripts": {
     "dev": "tsx watch server/index.ts",
     "start": "tsx server/index.ts",

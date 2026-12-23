@@ -40,13 +40,12 @@ interface ProfileViewProps {
   onMessageUser: (handle: string) => void
   onOpenEditProfile: (profile: UserProfile) => void
   onOpenSettings: () => void
-  onOpenApplePay?: (tab?: 'plans' | 'credits') => void
+  onOpenBilling?: (tab?: 'plans' | 'credits') => void
   onUsageUpdated?: (usage: BillingUsageResponse) => void
   onShowToast?: (message: string) => void
   onLike: (postId: string) => Promise<void>
   onBoost?: (postId: string, amountCents: BoostAmountCents) => Promise<void>
   onShare: (post: FeedPost) => void
-  onNeedAuth: () => void
 }
 
 function formatJoinedDate(iso: string): string {
@@ -70,13 +69,12 @@ export function ProfileView({
   onMessageUser,
   onOpenEditProfile,
   onOpenSettings,
-  onOpenApplePay,
+  onOpenBilling,
   onUsageUpdated,
   onShowToast,
   onLike,
   onBoost,
   onShare,
-  onNeedAuth,
 }: ProfileViewProps) {
   const [detail, setDetail] = useState<ProfileDetailResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -152,11 +150,7 @@ export function ProfileView({
   }
 
   const handleToggleFollow = async () => {
-    if (!detail) return
-    if (!session) {
-      onNeedAuth()
-      return
-    }
+    if (!detail || !session) return
     setFollowBusy(true)
     try {
       const res = await toggleFollowProfile(detail.profile.handle)
@@ -345,10 +339,10 @@ export function ProfileView({
                 <div className="flex items-center gap-2 pt-2.5">
                   {profile.isOwnProfile ? (
                     <>
-                      {onOpenApplePay && (
+                      {onOpenBilling && (
                         <button
                           type="button"
-                          onClick={() => onOpenApplePay(usage?.isSubscribed ? 'credits' : 'plans')}
+                          onClick={() => onOpenBilling(usage?.isSubscribed ? 'credits' : 'plans')}
                           className="inline-flex min-h-[34px] items-center rounded-full border border-white/14 bg-[#0b0b0c] px-3 text-[12px] font-medium text-[#d4d4d8] tabular-nums transition-colors hover:border-white/30 hover:text-white"
                         >
                           {usage?.isSubscribed ? `${usage.usagePercent}% used` : 'Subscribe'}

@@ -1,31 +1,20 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type {
-  BillingUsageResponse,
-  RelayerReceipt,
-  VaultItem,
-} from "../shared/types.js";
+import type { BillingUsageResponse, RelayerReceipt, VaultItem } from "../shared/types.js";
 import type { UserRecord } from "./auth.js";
 import { BillingEngine, formatBytesCompact } from "./billing.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
+import { sha256Hex, stripDashes } from "./storage.js";
 
 /**
  * Permanent Vault Service (/api/vault & /api/vault/:id/raw):
- * - Supports notes and binary photos/files up to 5 MB locally.
- * - Computes real SHA-256 over the exact raw bytes.
- * - Deducts proportional save credits + exact media bytes from user's monthly Forever Credits.
- * - Signs every upload through Steward Policy Engine + Gasless Sponsor Relayer (0 SOL user spend).
- * - Persists raw bytes to local vault storage and serves them via /api/vault/:id/raw.
+ * - Supports notes and binary photos/files up to 5 MB.
+ * - Computes SHA-256 over the exact raw bytes, enforces prepaid quota + Steward policy,
+ *   persists raw bytes to disk, and enforces strict per-owner access control.
  */
 
-export const MAX_VAULT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
-
-interface StoredVaultEntry {
-  ownerUserId: string;
-  item: VaultItem;
-  filePath: string;
-}
+export const MAX_VAULT_FILE_BYTES = 5 * 1024 * 1024;
 
 function sanitizeFileName(raw: string, fallback: string): string {
   const cleaned = raw
@@ -58,14 +47,13 @@ export class VaultService {
   private readonly storageDir: string;
   private readonly billing: BillingEngine;
   private readonly relayer: GaslessSponsorRelayer;
-  private readonly entriesById = new Map<string, StoredVaultEntry>();
+  private readonly entriesById = new Map<
+    string,
+    { ownerUserId: string; item: VaultItem; filePath: string }
+  >();
   private readonly idsByUser = new Map<string, string[]>();
 
-  constructor(
-    storageDir: string,
-    billing: BillingEngine,
-    relayer: GaslessSponsorRelayer,
-  ) {
+  constructor(storageDir: string, billing: BillingEngine, relayer: GaslessSponsorRelayer) {
     this.storageDir = storageDir;
     this.billing = billing;
     this.relayer = relayer;
@@ -87,11 +75,7 @@ export class VaultService {
         totalBytes += entry.item.sizeBytes;
       }
     }
-    return {
-      items,
-      totalBytes,
-      usage: this.billing.getUsage(user.userId),
-    };
+    return { items, totalBytes, usage: this.billing.getUsage(user.userId) };
   }
 
   public async uploadItem(
@@ -117,7 +101,7 @@ export class VaultService {
 
     const title =
       typeof input.title === "string" && input.title.trim().length > 0
-        ? input.title.trim().replace(/[\u2013\u2014]/g, "-").slice(0, 120)
+        ? stripDashes(input.title).slice(0, 120)
         : kind === "note"
           ? "Saved Note"
           : kind === "photo"
@@ -162,12 +146,11 @@ export class VaultService {
       return {
         ok: false,
         statusCode: 413,
-        error: `File exceeds the 5 MB local vault limit (${formatBytesCompact(rawBytes.length)}).`,
+        error: `File exceeds the 5 MB vault limit (${formatBytesCompact(rawBytes.length)}).`,
       };
     }
 
-    const sha256 = crypto.createHash("sha256").update(rawBytes).digest("hex");
-    // Proportional save credits: 1 credit up to 1 MiB, +1 per additional MiB
+    const sha256 = sha256Hex(rawBytes);
     const creditsCharged = Math.max(1, Math.ceil(rawBytes.length / (1024 * 1024)));
     const quota = this.billing.checkQuotaForSave(user.userId, creditsCharged, rawBytes.length);
 
@@ -222,21 +205,12 @@ export class VaultService {
       auditEntryId: sponsored.receipt.auditEntry.id,
     };
 
-    this.entriesById.set(id, {
-      ownerUserId: user.userId,
-      item,
-      filePath,
-    });
+    this.entriesById.set(id, { ownerUserId: user.userId, item, filePath });
     const list = this.idsByUser.get(user.userId) || [];
     list.unshift(id);
     this.idsByUser.set(user.userId, list);
 
-    return {
-      ok: true,
-      item,
-      usage,
-      receipt: sponsored.receipt,
-    };
+    return { ok: true, item, usage, receipt: sponsored.receipt };
   }
 
   public getRawItemForUser(
@@ -246,19 +220,13 @@ export class VaultService {
     | { ok: true; item: VaultItem; buffer: Buffer }
     | { ok: false; statusCode: number; error: string } {
     const entry = this.entriesById.get(id);
-    if (!entry) {
-      return { ok: false, statusCode: 404, error: "Vault item not found" };
-    }
+    if (!entry) return { ok: false, statusCode: 404, error: "Vault item not found" };
     if (entry.ownerUserId !== user.userId) {
       return { ok: false, statusCode: 403, error: "Access denied for this vault item" };
     }
     if (!fs.existsSync(entry.filePath)) {
       return { ok: false, statusCode: 404, error: "Vault payload missing on disk" };
     }
-    return {
-      ok: true,
-      item: entry.item,
-      buffer: fs.readFileSync(entry.filePath),
-    };
+    return { ok: true, item: entry.item, buffer: fs.readFileSync(entry.filePath) };
   }
 }

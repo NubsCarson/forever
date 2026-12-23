@@ -12,7 +12,6 @@ interface PoolsViewProps {
   onPledge: (poolId: string, amountCents: number) => Promise<void>
   onWithdraw: (poolId: string) => Promise<void>
   onRefund: (poolId: string) => Promise<void>
-  onSimulateExpire: (poolId: string) => Promise<void>
   onOpenProfile: (handle: string) => void
 }
 
@@ -50,7 +49,6 @@ export function PoolsView({
   onPledge,
   onWithdraw,
   onRefund,
-  onSimulateExpire,
   onOpenProfile,
 }: PoolsViewProps) {
   const [filter, setFilter] = useState<PoolFilter>('all')
@@ -134,7 +132,9 @@ export function PoolsView({
         </div>
       ) : filteredPools.length === 0 ? (
         <div className="px-6 py-14 text-center">
-          <p className="text-[15px] font-semibold text-white">No matching pools</p>
+          <p className="text-[15px] font-semibold text-white">
+            {pools.length === 0 ? 'No pools yet' : 'No matching pools'}
+          </p>
           <p className="mt-1 text-[13px] text-[#8e8e98]">
             Start a new pool to crowdfund a large file together.
           </p>
@@ -399,22 +399,6 @@ export function PoolsView({
                             <code className="text-emerald-300">
                               {truncateHash(pool.inscriptionTxSignature, 10, 6)}
                             </code>
-                          </div>
-                        )}
-
-                        {pool.status === 'funding' && (
-                          <div className="mt-1 flex items-center justify-between gap-2 border-t border-white/[0.08] pt-2 font-sans">
-                            <span className="text-[11px] text-[#8e8e98]">Local preview</span>
-                            <button
-                              type="button"
-                              disabled={poolBusy}
-                              onClick={() =>
-                                void runAction(`${pool.id}:expire`, () => onSimulateExpire(pool.id))
-                              }
-                              className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300 transition-colors hover:bg-amber-400/20 disabled:opacity-45"
-                            >
-                              {busyKey === `${pool.id}:expire` ? 'Expiring...' : 'Test Expiry'}
-                            </button>
                           </div>
                         )}
                       </div>

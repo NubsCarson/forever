@@ -9,12 +9,10 @@ import type {
   PledgePoolResponse,
   PoolDetailResponse,
   PoolsListResponse,
-  RefundPoolResponse,
-  SimulateExpirePoolResponse,
   WithdrawPoolResponse,
 } from "../shared/types.js";
 import { createApp } from "../server/app.js";
-import { decodeBase58, isValidSolanaPubkey } from "../server/base58.js";
+import { isValidSolanaPubkey } from "../server/base58.js";
 import {
   CrowdfundPoolService,
   computeCurrentCurveMultiplier,
@@ -23,15 +21,14 @@ import {
   type PoolCreditsLedger,
   type PoolStewardSigner,
 } from "../server/pools.js";
+import {
+  TEST_STRIPE_WEBHOOK_SECRET,
+  creditViaStripeWebhook,
+  signInLocalUser,
+} from "./helpers.js";
 
 class MockPrepaidLedger implements PoolCreditsLedger {
   public readonly balances = new Map<string, number>();
-  public readonly events: Array<{
-    type: "debit" | "credit";
-    userId: string;
-    amountCents: number;
-    reason: string;
-  }> = [];
 
   public setBalance(userId: string, cents: number): void {
     this.balances.set(userId, cents);
@@ -44,7 +41,6 @@ class MockPrepaidLedger implements PoolCreditsLedger {
   public debitExtraCredits(
     userId: string,
     amountCents: number,
-    reason: string,
   ): { ok: true; usage: { extraCreditsCents: number } } | { ok: false; statusCode: number; error: string } {
     const current = this.getBalance(userId);
     if (!Number.isInteger(amountCents) || amountCents <= 0 || current < amountCents) {
@@ -56,20 +52,28 @@ class MockPrepaidLedger implements PoolCreditsLedger {
     }
     const next = current - amountCents;
     this.balances.set(userId, next);
-    this.events.push({ type: "debit", userId, amountCents, reason });
     return { ok: true, usage: { extraCreditsCents: next } };
   }
 
   public creditExtraCredits(
     userId: string,
     amountCents: number,
-    reason: string,
   ): { extraCreditsCents: number } {
     const next = this.getBalance(userId) + amountCents;
     this.balances.set(userId, next);
-    this.events.push({ type: "credit", userId, amountCents, reason });
     return { extraCreditsCents: next };
   }
+}
+
+function createTestSigner(): PoolStewardSigner {
+  return {
+    async signInscription(params) {
+      return {
+        txSignature: `SignedTx${params.poolId.slice(-8)}${"1".repeat(60)}`,
+        chunkCount: Math.ceil(params.sizeBytes / 800),
+      };
+    },
+  };
 }
 
 describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", () => {
@@ -78,14 +82,12 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(computeCurrentCurveMultiplier(5000, 10000), 1.25);
     assert.equal(computeCurrentCurveMultiplier(10000, 10000), 1.0);
 
-    // $10 at 0% funded on a $100 target: p0 = 0.0, p1 = 0.1, avg = 1.475 -> 1475 shares
     const early = computePatronCurveShares(0, 1000, 10000);
     assert.equal(early.startMultiplier, 1.5);
     assert.equal(early.endMultiplier, 1.45);
     assert.equal(early.avgMultiplier, 1.475);
     assert.equal(early.patronShares, 1475);
 
-    // $10 at 90% funded on a $100 target: p0 = 0.9, p1 = 1.0, avg = 1.025 -> 1025 shares
     const late = computePatronCurveShares(9000, 1000, 10000);
     assert.equal(late.startMultiplier, 1.05);
     assert.equal(late.endMultiplier, 1.0);
@@ -95,7 +97,6 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.ok(early.patronShares > late.patronShares);
     assert.ok(early.avgMultiplier > late.avgMultiplier);
 
-    // Split-invariance: funding 0 -> 50% then 50% -> 100% equals funding 0 -> 100% in one shot
     const firstHalf = computePatronCurveShares(0, 5000, 10000);
     const secondHalf = computePatronCurveShares(5000, 5000, 10000);
     const allAtOnce = computePatronCurveShares(0, 10000, 10000);
@@ -104,7 +105,7 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(allAtOnce.patronShares, 12500);
   });
 
-  it("quotes IQ Code-In large-file costs with clamping and validates createPool inputs", () => {
+  it("starts with zero seeded pools, quotes large-file costs with clamping, and validates createPool inputs", () => {
     const smallQuote = quoteLargeFileInscription(2);
     assert.equal(smallQuote.fileSizeMb, 10);
     assert.equal(smallQuote.sizeBytes, 10 * 1024 * 1024);
@@ -125,29 +126,13 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
 
     const ledger = new MockPrepaidLedger();
     const now = Date.UTC(2026, 11, 22, 12, 0, 0);
-    const service = new CrowdfundPoolService(ledger, { nowMs: now });
+    const service = new CrowdfundPoolService(ledger, { signer: createTestSigner() });
 
-    // Pre-seeded pools check
-    const seeded = service.listPools(null, now);
-    assert.equal(seeded.length, 3);
-    const concert = seeded.find((p) => p.title === "Full 1080p Live Festival Concert Cut");
-    const voice = seeded.find((p) => p.title === "Open-Weight Voice Studio Pack (Lossless)");
-    const score = seeded.find((p) => p.title === "90s Ambient Film Score Archive (FLAC)");
-    assert.ok(concert && voice && score);
-    assert.equal(concert.targetCents, 6800);
-    assert.equal(concert.raisedCents, 4400);
-    assert.equal(concert.backersCount, 3);
-    assert.equal(voice.targetCents, 12000);
-    assert.equal(voice.raisedCents, 3500);
-    assert.equal(voice.backersCount, 2);
-    assert.ok(voice.currentMultiplier > 1.34 && voice.currentMultiplier < 1.37);
-    assert.equal(score.targetCents, 3600);
-    assert.equal(score.raisedCents, 1500);
-    assert.ok(isValidSolanaPubkey(concert.escrowPdaAddress));
+    // ZERO fake seeded pools
+    assert.equal(service.listPools(null, now).length, 0);
 
     const creator = { userId: "usr_creator", handle: "@nova", displayName: "Nova" };
 
-    // Validation rejections
     const badSize = service.createPool(
       creator,
       {
@@ -188,7 +173,6 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(badSha.ok, false);
     if (!badSha.ok) assert.equal(badSha.statusCode, 400);
 
-    // Valid creation
     const created = service.createPool(
       creator,
       {
@@ -226,14 +210,14 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     };
 
     const now = Date.UTC(2026, 11, 22, 12, 0, 0);
-    const service = new CrowdfundPoolService(ledger, { signer, nowMs: now });
+    const service = new CrowdfundPoolService(ledger, { signer });
     const created = service.createPool(
       { userId: "usr_owner", handle: "@owner", displayName: "Owner" },
       {
         title: "Indie Synth Stem Collection",
         description: "Full dry and wet modular synth multitracks for permanent archive.",
         category: "Music",
-        fileSizeMb: 50, // target = 1900 cents ($19)
+        fileSizeMb: 50,
         deadlineHours: 24,
       },
       now,
@@ -246,19 +230,16 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     const alice = { userId: "usr_alice", handle: "@alice", displayName: "Alice" };
     const bob = { userId: "usr_bob", handle: "@bob", displayName: "Bob" };
 
-    // 1. Fail-closed 402 when balance is $0
     const denied = await service.pledgeToPool(alice, poolId, 950, now);
     assert.equal(denied.ok, false);
     if (!denied.ok) assert.equal(denied.statusCode, 402);
     assert.equal(service.getPool(poolId, alice.userId, now)?.raisedCents, 0);
 
-    // 2. Reject pledges below $1.00 minimum
     ledger.setBalance(alice.userId, 5000);
     const tooSmall = await service.pledgeToPool(alice, poolId, 50, now);
     assert.equal(tooSmall.ok, false);
     if (!tooSmall.ok) assert.equal(tooSmall.statusCode, 400);
 
-    // 3. Alice pledges $9.50 (first half: 0% -> 50%, avg 1.375x)
     const p1 = await service.pledgeToPool(alice, poolId, 950, now + 1000);
     assert.equal(p1.ok, true);
     if (!p1.ok) return;
@@ -272,7 +253,6 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(p1.pool.canClaimRefund, false);
     assert.equal(ledger.getBalance(alice.userId), 4050);
 
-    // 4. Bob tries to pledge $25.00 when only $9.50 remains -> capped cleanly to $9.50!
     ledger.setBalance(bob.userId, 3000);
     const p2 = await service.pledgeToPool(bob, poolId, 2500, now + 2000);
     assert.equal(p2.ok, true);
@@ -282,9 +262,8 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(p2.cappedToRemaining, true);
     assert.equal(p2.graduated, true);
     assert.equal(signerCalls, 1);
-    assert.equal(ledger.getBalance(bob.userId), 2050); // Only charged exact remaining 950 cents!
+    assert.equal(ledger.getBalance(bob.userId), 2050);
 
-    // Pool is now inscribed, Alice is #1 Patron (higher curve shares for equal $9.50), Bob is #2
     assert.equal(p2.pool.status, "inscribed");
     assert.equal(p2.pool.raisedCents, 1900);
     assert.equal(p2.pool.progressPercent, 100);
@@ -299,12 +278,10 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(p2.pool.topPatrons[1].patronRank, 2);
     assert.ok(p2.pool.topPatrons[0].patronShares > p2.pool.topPatrons[1].patronShares);
 
-    // Verify all pledges transitioned to "inscribed"
     const pledges = service.getPoolPledges(poolId, now + 3000);
     assert.equal(pledges.length, 2);
     assert.ok(pledges.every((p) => p.status === "inscribed"));
 
-    // Late pledge & withdraw after graduation are both blocked
     const latePledge = await service.pledgeToPool(alice, poolId, 500, now + 4000);
     assert.equal(latePledge.ok, false);
     if (!latePledge.ok) assert.equal(latePledge.statusCode, 400);
@@ -314,49 +291,17 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     if (!postInscribeWithdraw.ok) assert.equal(postInscribeWithdraw.statusCode, 400);
   });
 
-  it("graduates with deterministic Base58 fallback txSignature when PoolStewardSigner is omitted", async () => {
-    const ledger = new MockPrepaidLedger();
-    const now = Date.UTC(2026, 11, 22, 12, 0, 0);
-    const service = new CrowdfundPoolService(ledger, { nowMs: now });
-    const created = service.createPool(
-      { userId: "usr_a", handle: "@a", displayName: "A" },
-      {
-        title: "Compact Research Dataset",
-        description: "Open scientific measurements dataset for permanent lookup.",
-        category: "Archive",
-        fileSizeMb: 10, // target = 500 cents
-      },
-      now,
-    );
-    assert.equal(created.ok, true);
-    if (!created.ok) return;
-
-    ledger.setBalance("usr_a", 1000);
-    const res = await service.pledgeToPool(
-      { userId: "usr_a", handle: "@a", displayName: "A" },
-      created.pool.id,
-      500,
-      now + 1000,
-    );
-    assert.equal(res.ok, true);
-    if (!res.ok) return;
-    assert.equal(res.graduated, true);
-    assert.equal(res.pool.status, "inscribed");
-    assert.ok(res.pool.inscriptionTxSignature);
-    assert.equal(decodeBase58(res.pool.inscriptionTxSignature).length, 64);
-  });
-
   it("returns 100% face-value credits on withdrawPledge before graduation, updates ranks, and blocks double-withdraw", async () => {
     const ledger = new MockPrepaidLedger();
     const now = Date.UTC(2026, 11, 22, 12, 0, 0);
-    const service = new CrowdfundPoolService(ledger, { nowMs: now });
+    const service = new CrowdfundPoolService(ledger, { signer: createTestSigner() });
     const created = service.createPool(
       { userId: "usr_host", handle: "@host", displayName: "Host" },
       {
         title: "Documentary Raw Footage Vault",
         description: "Uncompressed archival B-roll reel saved for public reference.",
         category: "Video",
-        fileSizeMb: 100, // target = 3800 cents
+        fileSizeMb: 100,
       },
       now,
     );
@@ -369,7 +314,6 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     ledger.setBalance(alice.userId, 2000);
     ledger.setBalance(bob.userId, 2000);
 
-    // Alice pledges twice ($6 + $4 = $10 face value, earning > 1400 Patron Shares)
     const a1 = await service.pledgeToPool(alice, poolId, 600, now + 1000);
     const a2 = await service.pledgeToPool(alice, poolId, 400, now + 2000);
     const b1 = await service.pledgeToPool(bob, poolId, 800, now + 3000);
@@ -383,13 +327,12 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(beforeWithdraw.myPatronRank, 1);
     assert.equal(beforeWithdraw.canWithdraw, true);
 
-    // Alice withdraws: receives EXACT 100% face-value (1000 cents), NOT discounted or multiplied
     const wd = service.withdrawPledge(alice, poolId, now + 5000);
     assert.equal(wd.ok, true);
     if (!wd.ok) return;
     assert.equal(wd.refundedCents, 1000);
     assert.equal(wd.withdrawnPledgeIds.length, 2);
-    assert.equal(ledger.getBalance(alice.userId), 2000); // Exact starting balance restored
+    assert.equal(ledger.getBalance(alice.userId), 2000);
     assert.equal(wd.pool.raisedCents, 800);
     assert.equal(wd.pool.backersCount, 1);
     assert.equal(wd.pool.myPledgeCents, 0);
@@ -398,31 +341,29 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(wd.pool.topPatrons[0].handle, "@bob");
     assert.equal(wd.pool.topPatrons[0].patronRank, 1);
 
-    // Double-withdraw is blocked
     const wdAgain = service.withdrawPledge(alice, poolId, now + 6000);
     assert.equal(wdAgain.ok, false);
     if (!wdAgain.ok) assert.equal(wdAgain.statusCode, 400);
     assert.equal(ledger.getBalance(alice.userId), 2000);
   });
 
-  it("handles lazy Clock expiry, simulateExpireForLocalTest, 100% claimExpiredRefund, blocks late pledges & double-refunds", async () => {
+  it("handles natural lazy Clock expiry, 100% claimExpiredRefund, and blocks late pledges & double-refunds", async () => {
     const ledger = new MockPrepaidLedger();
     const now = Date.UTC(2026, 11, 22, 12, 0, 0);
-    const service = new CrowdfundPoolService(ledger, { nowMs: now });
+    const service = new CrowdfundPoolService(ledger, { signer: createTestSigner() });
 
     const alice = { userId: "usr_alice", handle: "@alice", displayName: "Alice" };
     const bob = { userId: "usr_bob", handle: "@bob", displayName: "Bob" };
     ledger.setBalance(alice.userId, 5000);
     ledger.setBalance(bob.userId, 5000);
 
-    // Pool A: test natural lazy Clock expiry (nowMs >= deadlineAt)
     const createdA = service.createPool(
       alice,
       {
         title: "Natural Expiry Test Pool",
         description: "Testing Solana Clock-style lazy expiration after deadline.",
         category: "Archive",
-        fileSizeMb: 40, // target = 1500 cents
+        fileSizeMb: 40,
         deadlineHours: 2,
       },
       now,
@@ -435,12 +376,10 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(pA.ok, true);
     assert.equal(ledger.getBalance(alice.userId), 4300);
 
-    // Claim refund before expiry fails cleanly
     const earlyRefund = service.claimExpiredRefund(alice, poolAId, now + 60_000);
     assert.equal(earlyRefund.ok, false);
     if (!earlyRefund.ok) assert.equal(earlyRefund.statusCode, 400);
 
-    // Advance time past 2-hour deadline -> lazy transition to "expired"
     const afterDeadline = now + 2 * 3600 * 1000 + 1;
     const expiredPool = service.getPool(poolAId, alice.userId, afterDeadline)!;
     assert.equal(expiredPool.status, "expired");
@@ -448,7 +387,6 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(expiredPool.canClaimRefund, true);
     assert.equal(expiredPool.myPledgeCents, 700);
 
-    // Late pledge after expiry is rejected with exact message
     const latePledge = await service.pledgeToPool(bob, poolAId, 500, afterDeadline + 1000);
     assert.equal(latePledge.ok, false);
     if (!latePledge.ok) {
@@ -456,12 +394,10 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
       assert.equal(latePledge.error, "This pool expired and is in refund-only mode.");
     }
 
-    // Withdraw on expired pool directs to refund claim
     const withdrawExpired = service.withdrawPledge(alice, poolAId, afterDeadline + 1000);
     assert.equal(withdrawExpired.ok, false);
     if (!withdrawExpired.ok) assert.equal(withdrawExpired.statusCode, 400);
 
-    // Claim 100% expired refund -> restores exact 700 cents
     const refund = service.claimExpiredRefund(alice, poolAId, afterDeadline + 2000);
     assert.equal(refund.ok, true);
     if (!refund.ok) return;
@@ -470,7 +406,6 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     assert.equal(refund.pool.canClaimRefund, false);
     assert.equal(refund.pool.myPledgeCents, 0);
 
-    // Second claim is idempotent / blocked with exact message
     const doubleRefund = service.claimExpiredRefund(alice, poolAId, afterDeadline + 3000);
     assert.equal(doubleRefund.ok, false);
     if (!doubleRefund.ok) {
@@ -478,33 +413,15 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
       assert.equal(doubleRefund.error, "No refundable pledge found.");
     }
     assert.equal(ledger.getBalance(alice.userId), 5000);
-
-    // Pool B: test simulateExpireForLocalTest on seeded ambient film score pool
-    const scorePoolId = "pool_ambient_film_score_flac";
-    const pB = await service.pledgeToPool(bob, scorePoolId, 1100, now + 5000);
-    assert.equal(pB.ok, true);
-    assert.equal(ledger.getBalance(bob.userId), 3900);
-
-    const sim = service.simulateExpireForLocalTest(scorePoolId, bob.userId, now + 6000);
-    assert.equal(sim.ok, true);
-    if (!sim.ok) return;
-    assert.equal(sim.pool.status, "expired");
-    assert.equal(sim.pool.canClaimRefund, true);
-
-    const refundBob = service.claimExpiredRefund(bob, scorePoolId, now + 7000);
-    assert.equal(refundBob.ok, true);
-    if (refundBob.ok) {
-      assert.equal(refundBob.refundedCents, 1100);
-      assert.equal(ledger.getBalance(bob.userId), 5000);
-    }
   });
 
-  it("persists pools, pledges, graduation, and refunds atomically across service restarts", async () => {
+  it("persists pools, pledges, and graduation atomically across service restarts", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "iq-pools-test-"));
     try {
       const now = Date.UTC(2026, 11, 22, 12, 0, 0);
+      const signer = createTestSigner();
       const ledger1 = new MockPrepaidLedger();
-      const service1 = new CrowdfundPoolService(ledger1, { dataDir: tmpDir, nowMs: now });
+      const service1 = new CrowdfundPoolService(ledger1, { dataDir: tmpDir, signer });
 
       const alice = { userId: "usr_alice", handle: "@alice", displayName: "Alice" };
       ledger1.setBalance(alice.userId, 5000);
@@ -515,7 +432,7 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
           title: "Persistent Studio Stems Pack",
           description: "Verifying atomic JSON disk persistence across restarts.",
           category: "Music",
-          fileSizeMb: 25, // target = 1000 cents
+          fileSizeMb: 25,
           deadlineHours: 12,
         },
         now,
@@ -529,10 +446,9 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
       assert.equal(fs.existsSync(path.join(tmpDir, "pools.json")), true);
       assert.equal(fs.existsSync(path.join(tmpDir, "pools.json.tmp")), false);
 
-      // Fresh CrowdfundPoolService instance reading the exact same dataDir
       const ledger2 = new MockPrepaidLedger();
       ledger2.setBalance(alice.userId, 4600);
-      const service2 = new CrowdfundPoolService(ledger2, { dataDir: tmpDir, nowMs: now + 2000 });
+      const service2 = new CrowdfundPoolService(ledger2, { dataDir: tmpDir, signer });
 
       const reloaded = service2.getPool(poolId, alice.userId, now + 2000);
       assert.ok(reloaded);
@@ -542,13 +458,12 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
       assert.equal(reloaded.myPatronRank, 1);
       assert.equal(reloaded.canWithdraw, true);
 
-      // Graduate on the restarted instance and verify persistence again
       const finish = await service2.pledgeToPool(alice, poolId, 600, now + 3000);
       assert.equal(finish.ok, true);
       if (!finish.ok) return;
       assert.equal(finish.graduated, true);
 
-      const service3 = new CrowdfundPoolService(ledger2, { dataDir: tmpDir, nowMs: now + 4000 });
+      const service3 = new CrowdfundPoolService(ledger2, { dataDir: tmpDir, signer });
       const finalPool = service3.getPool(poolId, alice.userId, now + 4000);
       assert.ok(finalPool);
       assert.equal(finalPool.status, "inscribed");
@@ -563,14 +478,14 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
   it("caps topPatrons to top 5 ranked by Patron Shares while tracking full backersCount and viewer rank", async () => {
     const ledger = new MockPrepaidLedger();
     const now = Date.UTC(2026, 11, 22, 12, 0, 0);
-    const service = new CrowdfundPoolService(ledger, { nowMs: now });
+    const service = new CrowdfundPoolService(ledger, { signer: createTestSigner() });
     const created = service.createPool(
       { userId: "usr_creator", handle: "@creator", displayName: "Creator" },
       {
         title: "Large Community Archive Set",
         description: "Multi-backer test pool verifying top 5 leaderboard ranking.",
         category: "Archive",
-        fileSizeMb: 100, // target = 3800 cents
+        fileSizeMb: 100,
       },
       now,
     );
@@ -578,7 +493,6 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     if (!created.ok) return;
     const poolId = created.pool.id;
 
-    // 7 distinct backers each pledge the exact same $3.00 -> earlier backers earn more Patron Shares
     for (let i = 1; i <= 7; i += 1) {
       const uid = `usr_backer_${i}`;
       ledger.setBalance(uid, 1000);
@@ -612,9 +526,9 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
 
     const baseLedger = new MockPrepaidLedger();
     const adversarialLedger: PoolCreditsLedger = {
-      debitExtraCredits: (uid, cents, reason) => baseLedger.debitExtraCredits(uid, cents, reason),
-      creditExtraCredits: (uid, cents, reason) => {
-        const res = baseLedger.creditExtraCredits(uid, cents, reason);
+      debitExtraCredits: (uid, cents) => baseLedger.debitExtraCredits(uid, cents),
+      creditExtraCredits: (uid, cents) => {
+        const res = baseLedger.creditExtraCredits(uid, cents);
         if (reentrantAction) {
           const fn = reentrantAction;
           reentrantAction = null;
@@ -630,10 +544,7 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
       },
     };
 
-    const service = new CrowdfundPoolService(adversarialLedger, {
-      signer: failingSigner,
-      nowMs: now,
-    });
+    const service = new CrowdfundPoolService(adversarialLedger, { signer: failingSigner });
     serviceRef = service;
 
     const alice = { userId: "usr_alice", handle: "@alice", displayName: "Alice" };
@@ -647,7 +558,8 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
         title: "Adversarial Safety Pool",
         description: "Testing re-entrancy protection and signer fault rollback.",
         category: "Archive",
-        fileSizeMb: 10, // target = 500 cents
+        fileSizeMb: 10,
+        deadlineHours: 1,
       },
       now,
     );
@@ -655,7 +567,6 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     if (!created.ok) return;
     const poolId = created.pool.id;
 
-    // Alice pledges $3, then Bob tries to finish the remaining $2 -> signer throws -> clean rollback!
     const p1 = await service.pledgeToPool(alice, poolId, 300, now + 1000);
     assert.equal(p1.ok, true);
     assert.equal(baseLedger.getBalance(alice.userId), 1700);
@@ -663,7 +574,7 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     const p2Fail = await service.pledgeToPool(bob, poolId, 200, now + 2000);
     assert.equal(p2Fail.ok, false);
     if (!p2Fail.ok) assert.equal(p2Fail.statusCode, 500);
-    assert.equal(baseLedger.getBalance(bob.userId), 2000); // Bob's $2 was fully refunded
+    assert.equal(baseLedger.getBalance(bob.userId), 2000);
     const afterRollback = service.getPool(poolId, alice.userId, now + 3000)!;
     assert.equal(afterRollback.status, "funding");
     assert.equal(afterRollback.raisedCents, 300);
@@ -677,52 +588,47 @@ describe("Crowdfund-to-Inscribe Refundable Escrow & Early-Backer Curve Engine", 
     const wd = service.withdrawPledge(alice, poolId, now + 4000);
     assert.equal(wd.ok, true);
     assert.equal(reentrantAttemptStatus, 400);
-    assert.equal(baseLedger.getBalance(alice.userId), 2000); // Credited ONCE, never twice
+    assert.equal(baseLedger.getBalance(alice.userId), 2000);
 
-    // Re-entrant expired refund attempt MUST also fail closed with 400
+    // Re-entrant expired refund attempt (via natural Clock deadline) MUST fail closed with 400
     const p3 = await service.pledgeToPool(alice, poolId, 300, now + 5000);
     assert.equal(p3.ok, true);
-    const sim = service.simulateExpireForLocalTest(poolId, alice.userId, now + 6000);
-    assert.equal(sim.ok, true);
+    const afterDeadline = now + 3600 * 1000 + 1000;
 
     reentrantAttemptStatus = null;
     reentrantAction = () => {
-      const nested = serviceRef!.claimExpiredRefund(alice, poolId, now + 7000);
+      const nested = serviceRef!.claimExpiredRefund(alice, poolId, afterDeadline);
       reentrantAttemptStatus = nested.ok ? 200 : nested.statusCode;
     };
-    const rf = service.claimExpiredRefund(alice, poolId, now + 7000);
+    const rf = service.claimExpiredRefund(alice, poolId, afterDeadline);
     assert.equal(rf.ok, true);
     assert.equal(reentrantAttemptStatus, 400);
-    assert.equal(baseLedger.getBalance(alice.userId), 2000); // Credited ONCE, never twice
+    assert.equal(baseLedger.getBalance(alice.userId), 2000);
   });
 });
 
 describe("Crowdfund Pools HTTP Routes (/api/pools)", () => {
-  it("handles list, detail, create, 402/200 pledge, withdraw, expire-test, refund, and production guard over HTTP", async () => {
+  it("starts with 0 pools, handles create, 402/200 pledge, withdraw, graduation, and fails closed in production without SOLANA_RPC_URL", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "forever-pools-http-"));
-    const app = createApp({ dataDir: tmpDir, writeRpm: 500 });
+    const app = createApp({
+      dataDir: tmpDir,
+      writeRpm: 500,
+      dryRun: true,
+      stripeWebhookSecret: TEST_STRIPE_WEBHOOK_SECRET,
+    });
     await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", () => resolve()));
     const { port } = app.server.address() as AddressInfo;
     const base = `http://127.0.0.1:${port}`;
 
     try {
-      // 1. GET /api/pools lists the 3 pre-seeded pools with enriched avatars
+      // 1. GET /api/pools starts clean at 0 (zero seeded fake pools)
       const listRes = await fetch(`${base}/api/pools`);
       assert.equal(listRes.status, 200);
       const listBody = (await listRes.json()) as PoolsListResponse;
-      assert.equal(listBody.count, 3);
-      assert.equal(listBody.pools.length, 3);
-      const festival = listBody.pools.find((p) => p.id === "pool_festival_concert_1080p");
-      assert.ok(festival);
-      assert.equal(festival.creatorAvatarUrl, "/avatars/blockchan.webp");
-      assert.equal(festival.topPatrons[0]?.avatarUrl, "/avatars/zo.webp");
+      assert.equal(listBody.count, 0);
+      assert.equal(listBody.pools.length, 0);
 
-      // 2. GET /api/pools/:id returns 200 for existing pool and 404 for unknown
-      const detailOk = await fetch(`${base}/api/pools/pool_festival_concert_1080p`);
-      assert.equal(detailOk.status, 200);
-      const detailBody = (await detailOk.json()) as PoolDetailResponse;
-      assert.equal(detailBody.pool.id, "pool_festival_concert_1080p");
-
+      // 2. GET /api/pools/:id returns 404 for unknown
       const detailMissing = await fetch(`${base}/api/pools/pool_does_not_exist`);
       assert.equal(detailMissing.status, 404);
 
@@ -739,21 +645,13 @@ describe("Crowdfund Pools HTTP Routes (/api/pools)", () => {
       });
       assert.equal(unauthCreate.status, 401);
 
-      // Sign in a local user
-      const signInRes = await fetch(`${base}/api/auth/session`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "apple", handle: "@nova", displayName: "Nova" }),
-      });
-      assert.equal(signInRes.status, 201);
-      const { token } = (await signInRes.json()) as { token: string };
+      const nova = await signInLocalUser(base, "@nova", "Nova");
 
-      // Create a $10 target pool (25 MB -> 950 -> rounded to 1000 cents = $10)
       const createRes = await fetch(`${base}/api/pools`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${nova.token}`,
         },
         body: JSON.stringify({
           title: "Analog Tape Master Archive",
@@ -770,39 +668,33 @@ describe("Crowdfund Pools HTTP Routes (/api/pools)", () => {
       assert.equal(created.pool.status, "funding");
       const poolId = created.pool.id;
 
+      const detailOk = await fetch(`${base}/api/pools/${poolId}`);
+      assert.equal(detailOk.status, 200);
+      const detailBody = (await detailOk.json()) as PoolDetailResponse;
+      assert.equal(detailBody.pool.id, poolId);
+
       // 4. POST /api/pools/:id/pledge fails closed 402 when Extra Usage balance is $0
       const pledge402 = await fetch(`${base}/api/pools/${poolId}/pledge`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${nova.token}`,
         },
         body: JSON.stringify({ amountCents: 500 }),
       });
       assert.equal(pledge402.status, 402);
 
-      // Top up +$10 (1000 cents) Extra Usage via Apple Pay
-      const topUpRes = await fetch(`${base}/api/billing/topup`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          packId: "credits_10",
-          applePayToken: "apay_pools_test_1234",
-          cardLast4: "4242",
-          biometricVerified: true,
-        }),
+      // Top up +$10 (1000 cents) Extra Usage via Stripe webhook
+      await creditViaStripeWebhook(base, {
+        userId: nova.session.userId,
+        creditPackId: "credits_10",
       });
-      assert.equal(topUpRes.status, 200);
 
-      // Pledge $5 (500 cents) -> 200 with updated pool, pledge, and usage
       const pledge200 = await fetch(`${base}/api/pools/${poolId}/pledge`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${nova.token}`,
         },
         body: JSON.stringify({ amountCents: 500 }),
       });
@@ -819,7 +711,7 @@ describe("Crowdfund Pools HTTP Routes (/api/pools)", () => {
       // 5. POST /api/pools/:id/withdraw -> 200 with 100% face-value refund
       const withdrawRes = await fetch(`${base}/api/pools/${poolId}/withdraw`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${nova.token}` },
       });
       assert.equal(withdrawRes.status, 200);
       const withdrawBody = (await withdrawRes.json()) as WithdrawPoolResponse;
@@ -829,51 +721,19 @@ describe("Crowdfund Pools HTTP Routes (/api/pools)", () => {
       assert.equal(withdrawBody.pool.myPledgeCents, 0);
       assert.equal(withdrawBody.usage.extraCreditsCents, 1000);
 
-      // 6. Pledge again ($5), trigger local expire-test, then claim 100% refund
-      const rePledge = await fetch(`${base}/api/pools/${poolId}/pledge`, {
+      // 6. Legacy expire-test route no longer exists (404)
+      const removedExpireRoute = await fetch(`${base}/api/pools/${poolId}/expire-test`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${nova.token}` },
+      });
+      assert.equal(removedExpireRoute.status, 404);
+
+      // 7. Auto-graduation over HTTP on a fresh $5 pool (10 MB) signed by GaslessSponsorRelayer
+      const gradCreate = (await fetch(`${base}/api/pools`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ amountCents: 500 }),
-      });
-      assert.equal(rePledge.status, 200);
-
-      const expireRes = await fetch(`${base}/api/pools/${poolId}/expire-test`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      assert.equal(expireRes.status, 200);
-      const expireBody = (await expireRes.json()) as SimulateExpirePoolResponse;
-      assert.equal(expireBody.ok, true);
-      assert.equal(expireBody.pool.status, "expired");
-      assert.equal(expireBody.pool.canClaimRefund, true);
-
-      const refundRes = await fetch(`${base}/api/pools/${poolId}/refund`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      assert.equal(refundRes.status, 200);
-      const refundBody = (await refundRes.json()) as RefundPoolResponse;
-      assert.equal(refundBody.ok, true);
-      assert.equal(refundBody.refundedCents, 500);
-      assert.equal(refundBody.pool.canClaimRefund, false);
-      assert.equal(refundBody.usage.extraCreditsCents, 1000);
-
-      // Double-refund fails cleanly with 400
-      const doubleRefund = await fetch(`${base}/api/pools/${poolId}/refund`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      assert.equal(doubleRefund.status, 400);
-
-      // 7. Auto-graduation over HTTP on a fresh $5 pool (10 MB)
-      const gradCreate = await fetch(`${base}/api/pools`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${nova.token}`,
         },
         body: JSON.stringify({
           title: "Small Field Recording",
@@ -881,12 +741,13 @@ describe("Crowdfund Pools HTTP Routes (/api/pools)", () => {
           category: "Music",
           fileSizeMb: 10,
         }),
-      }).then((r) => r.json() as Promise<CreatePoolResponse>);
+      }).then((r) => r.json())) as CreatePoolResponse;
+
       const gradPledgeRes = await fetch(`${base}/api/pools/${gradCreate.pool.id}/pledge`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${nova.token}`,
         },
         body: JSON.stringify({ amountCents: 500 }),
       });
@@ -897,26 +758,52 @@ describe("Crowdfund Pools HTTP Routes (/api/pools)", () => {
       assert.ok(gradPledge.pool.inscriptionTxSignature);
       assert.equal(gradPledge.usage.extraCreditsCents, 500);
 
-      // 8. Verify expire-test is forbidden (403) outside local-dry-run mode
-      const prodApp = createApp({ dataDir: tmpDir, mode: "production", writeRpm: 500 });
+      // 8. Production default (dryRun=false, SOLANA_RPC_URL unset) fails closed and rolls back credits
+      const prodApp = createApp({
+        dataDir: tmpDir,
+        dryRun: false,
+        solanaRpcUrl: null,
+        stripeWebhookSecret: TEST_STRIPE_WEBHOOK_SECRET,
+        writeRpm: 500,
+      });
       await new Promise<void>((resolve) => prodApp.server.listen(0, "127.0.0.1", () => resolve()));
       const prodPort = (prodApp.server.address() as AddressInfo).port;
       const prodBase = `http://127.0.0.1:${prodPort}`;
       try {
-        const prodSignIn = await fetch(`${prodBase}/api/auth/session`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ provider: "apple", handle: "@produser" }),
-        }).then((r) => r.json() as Promise<{ token: string }>);
+        const prodUser = await signInLocalUser(prodBase, "@produser");
+        await creditViaStripeWebhook(prodBase, {
+          userId: prodUser.session.userId,
+          creditPackId: "credits_5",
+        });
 
-        const blockedExpire = await fetch(
-          `${prodBase}/api/pools/pool_festival_concert_1080p/expire-test`,
-          {
-            method: "POST",
-            headers: { Authorization: `Bearer ${prodSignIn.token}` },
+        const prodPool = (await fetch(`${prodBase}/api/pools`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${prodUser.token}`,
           },
-        );
-        assert.equal(blockedExpire.status, 403);
+          body: JSON.stringify({
+            title: "Fail Closed Graduation Pool",
+            description: "Verifies graduation rolls back cleanly when RPC is unconfigured.",
+            category: "Archive",
+            fileSizeMb: 10,
+          }),
+        }).then((r) => r.json())) as CreatePoolResponse;
+
+        const failedGrad = await fetch(`${prodBase}/api/pools/${prodPool.pool.id}/pledge`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${prodUser.token}`,
+          },
+          body: JSON.stringify({ amountCents: 500 }),
+        });
+        assert.equal(failedGrad.status, 503);
+
+        const usageAfterRollback = (await fetch(`${prodBase}/api/billing/usage`, {
+          headers: { Authorization: `Bearer ${prodUser.token}` },
+        }).then((r) => r.json())) as { extraCreditsCents: number };
+        assert.equal(usageAfterRollback.extraCreditsCents, 500);
       } finally {
         prodApp.server.close();
       }

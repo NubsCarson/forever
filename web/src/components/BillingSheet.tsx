@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, CreditCard, X } from 'lucide-react'
-import { GlassSlideToConfirm } from '@/components/liquid-glass'
+import { Check, CreditCard, ExternalLink, X } from 'lucide-react'
 import {
   GlassDialog,
   GlassDialogContent,
   GlassDialogDescription,
   GlassDialogTitle,
 } from '@/components/liquid-glass/glass-dialog'
-import { AppleLogoIcon, FaceIdIcon } from './Icons'
 import type {
   CreditPackId,
   ExtraCreditPack,
@@ -15,7 +13,7 @@ import type {
   SubscriptionPlan,
 } from '@/lib/types'
 
-interface ApplePaySheetProps {
+interface BillingSheetProps {
   open: boolean
   inline?: boolean
   initialTab?: 'plans' | 'credits'
@@ -23,12 +21,12 @@ interface ApplePaySheetProps {
   creditPacks: ExtraCreditPack[]
   currentPlanId: PlanId | null
   extraCreditsDisplay?: string
+  billingEnabled: boolean
   onOpenChange: (open: boolean) => void
-  onConfirmPlan: (planId: PlanId) => Promise<void>
-  onConfirmTopUp: (packId: CreditPackId) => Promise<void>
+  onStartCheckout: (params: { planId?: PlanId; packId?: CreditPackId }) => Promise<void>
 }
 
-export function ApplePaySheet({
+export function BillingSheet({
   open,
   inline = false,
   initialTab = 'plans',
@@ -36,22 +34,20 @@ export function ApplePaySheet({
   creditPacks,
   currentPlanId,
   extraCreditsDisplay = '$0.00',
+  billingEnabled,
   onOpenChange,
-  onConfirmPlan,
-  onConfirmTopUp,
-}: ApplePaySheetProps) {
+  onStartCheckout,
+}: BillingSheetProps) {
   const [sheetTab, setSheetTab] = useState<'plans' | 'credits'>(initialTab)
   const [selectedPlanId, setSelectedPlanId] = useState<PlanId>(currentPlanId ?? 'forever')
   const [selectedPackId, setSelectedPackId] = useState<CreditPackId>('credits_5')
   const [error, setError] = useState<string | null>(null)
-  const [completedLabel, setCompletedLabel] = useState<string | null>(null)
-  const [submittingButton, setSubmittingButton] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const wasOpenRef = useRef(false)
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setError(null)
-      setCompletedLabel(null)
       setSheetTab(initialTab)
       setSelectedPlanId(currentPlanId ?? plans[0]?.id ?? 'forever')
       setSelectedPackId(creditPacks[0]?.id ?? 'credits_5')
@@ -62,53 +58,27 @@ export function ApplePaySheet({
   const activePlan = plans.find((p) => p.id === selectedPlanId) ?? plans[0] ?? null
   const activePack = creditPacks.find((p) => p.id === selectedPackId) ?? creditPacks[0] ?? null
 
-  const runCheckout = async () => {
+  const handleCheckout = async () => {
+    if (!billingEnabled || submitting) return
     setError(null)
+    setSubmitting(true)
     try {
       if (sheetTab === 'plans') {
         if (!activePlan) return
-        await onConfirmPlan(activePlan.id)
-        setCompletedLabel(`${activePlan.name} activated. Monthly allowance ready.`)
+        await onStartCheckout({ planId: activePlan.id })
       } else {
         if (!activePack) return
-        await onConfirmTopUp(activePack.id)
-        setCompletedLabel(`${activePack.priceDisplay} added to Extra Usage.`)
+        await onStartCheckout({ packId: activePack.id })
       }
-      window.setTimeout(() => {
-        onOpenChange(false)
-      }, 850)
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Apple Pay could not complete right now.'
-      setError(msg)
-      throw err
-    }
-  }
-
-  const handleQuickPay = async () => {
-    setSubmittingButton(true)
-    try {
-      await runCheckout()
-    } catch {
-      // error already shown in UI
+      setError(err instanceof Error ? err.message : 'Unable to start Stripe Checkout right now.')
     } finally {
-      setSubmittingButton(false)
+      setSubmitting(false)
     }
   }
 
   const activePriceDisplay =
     sheetTab === 'plans' ? activePlan?.priceDisplay : activePack?.priceDisplay
-  const activeSummaryLabel =
-    sheetTab === 'plans'
-      ? activePlan
-        ? `Forever (${activePlan.name})`
-        : ''
-      : activePack
-        ? `Forever Extra Usage (${activePack.name})`
-        : ''
-  const slideKey =
-    sheetTab === 'plans'
-      ? `plan-${activePlan?.id ?? 'none'}`
-      : `pack-${activePack?.id ?? 'none'}`
 
   return (
     <GlassDialog open={open} onOpenChange={onOpenChange} modal={inline ? 'trap-focus' : true}>
@@ -118,9 +88,9 @@ export function ApplePaySheet({
       >
         <div className="flex items-start justify-between gap-2">
           <div>
-            <div className="inline-flex items-center gap-1 text-[12px] font-semibold opacity-75">
-              <AppleLogoIcon className="size-3.5" />
-              <span>Pay</span>
+            <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold opacity-75">
+              <CreditCard className="size-3.5" aria-hidden="true" />
+              <span>Stripe Checkout</span>
             </div>
             <GlassDialogTitle className="mt-0.5 text-[18px] leading-tight font-semibold tracking-tight">
               {sheetTab === 'plans' ? 'Monthly Plans' : 'Extra Usage'}
@@ -129,7 +99,7 @@ export function ApplePaySheet({
 
           <button
             type="button"
-            aria-label="Close Apple Pay checkout"
+            aria-label="Close billing dialog"
             onClick={() => onOpenChange(false)}
             className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full bg-current/8 hover:bg-current/14"
           >
@@ -137,7 +107,6 @@ export function ApplePaySheet({
           </button>
         </div>
 
-        {/* 2-option segmented toggle */}
         <div
           className="grid grid-cols-2 gap-1 rounded-full bg-current/8 p-1"
           role="tablist"
@@ -150,7 +119,6 @@ export function ApplePaySheet({
             onClick={() => {
               setSheetTab('plans')
               setError(null)
-              setCompletedLabel(null)
             }}
             className={`min-h-[34px] rounded-full px-3 text-[12px] font-semibold transition-colors ${
               sheetTab === 'plans'
@@ -167,7 +135,6 @@ export function ApplePaySheet({
             onClick={() => {
               setSheetTab('credits')
               setError(null)
-              setCompletedLabel(null)
             }}
             className={`min-h-[34px] rounded-full px-3 text-[12px] font-semibold transition-colors ${
               sheetTab === 'credits'
@@ -181,7 +148,7 @@ export function ApplePaySheet({
 
         <GlassDialogDescription className="mt-0 text-[12px] leading-snug opacity-70">
           {sheetTab === 'plans'
-            ? 'Prepaid monthly plans with posts, private chats, and Vault. Cancel anytime.'
+            ? 'Prepaid monthly plans billed securely through Stripe (Card and Apple Pay).'
             : `One-time credits that never expire. Current balance: ${extraCreditsDisplay}.`}
         </GlassDialogDescription>
 
@@ -226,7 +193,7 @@ export function ApplePaySheet({
                           </span>
                         )}
                         {isCurrent && (
-                          <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">
+                          <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
                             Current
                           </span>
                         )}
@@ -292,76 +259,40 @@ export function ApplePaySheet({
             </div>
           )}
 
-          {activePriceDisplay && (
-            <div className="rounded-2xl border border-current/12 bg-current/[0.03] px-3 py-2.5 text-[12px]">
-              <div className="flex items-center justify-between gap-2 border-b border-current/10 pb-1.5">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <CreditCard className="size-3.5 opacity-65" aria-hidden="true" />
-                  <span>Apple Card ···· 4242</span>
-                </span>
-                <span className="flex items-center gap-1 font-medium opacity-80">
-                  <FaceIdIcon className="size-3.5" />
-                  <span>Face ID</span>
-                </span>
-              </div>
-              <div className="mt-1.5 flex items-baseline justify-between gap-2">
-                <span className="truncate opacity-70">{activeSummaryLabel}</span>
-                <span className="shrink-0 text-[15px] font-semibold tabular-nums">
-                  {activePriceDisplay}
-                </span>
-              </div>
-            </div>
+          {!billingEnabled && (
+            <p
+              role="status"
+              className="rounded-xl border border-amber-400/25 bg-amber-400/10 px-3 py-2 text-[12px] font-medium text-amber-200"
+            >
+              Billing is not configured on this server. Set STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET to enable Stripe Checkout.
+            </p>
           )}
 
           {error && (
             <p
               role="alert"
-              className="rounded-xl bg-rose-500/12 px-3 py-2 text-[12px] font-medium text-rose-500 dark:text-rose-300"
+              className="rounded-xl bg-rose-500/12 px-3 py-2 text-[12px] font-medium text-rose-300"
             >
               {error}
             </p>
           )}
 
-          {completedLabel && (
-            <p
-              role="status"
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-500/12 px-3 py-2 text-[12px] font-medium text-emerald-600 dark:text-emerald-300"
-            >
-              <Check className="size-4 shrink-0" aria-hidden="true" />
-              <span>{completedLabel}</span>
-            </p>
-          )}
-
           {activePriceDisplay && (
-            <div className="flex flex-col gap-2 pt-0.5">
-              <GlassSlideToConfirm
-                key={slideKey}
-                size="md"
-                fillClassName="bg-neutral-900 text-white dark:bg-white dark:text-neutral-950"
-                pendingLabel="Confirming"
-                successLabel="Confirmed"
-                errorLabel="Slide again"
-                onConfirm={runCheckout}
-              >
-                {sheetTab === 'plans'
-                  ? `Slide to Pay ${activePriceDisplay}`
-                  : `Slide to Add ${activePriceDisplay}`}
-              </GlassSlideToConfirm>
-
-              <button
-                type="button"
-                disabled={submittingButton}
-                onClick={() => void handleQuickPay()}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-neutral-950 px-4 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 dark:bg-white dark:text-neutral-950"
-              >
-                <AppleLogoIcon className="size-4" />
-                <span>
-                  {submittingButton
-                    ? 'Authorizing with Face ID...'
-                    : `Pay ${activePriceDisplay} with Apple Pay`}
-                </span>
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={!billingEnabled || submitting}
+              onClick={() => void handleCheckout()}
+              className="mt-1 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white px-4 text-[14px] font-semibold text-black transition-opacity hover:opacity-90 disabled:opacity-40"
+            >
+              <span>
+                {!billingEnabled
+                  ? 'Billing Not Configured'
+                  : submitting
+                    ? 'Opening Stripe Checkout...'
+                    : `Continue to Stripe (${activePriceDisplay})`}
+              </span>
+              {billingEnabled && <ExternalLink className="size-4" aria-hidden="true" />}
+            </button>
           )}
         </div>
       </GlassDialogContent>

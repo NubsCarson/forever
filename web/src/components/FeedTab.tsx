@@ -23,7 +23,6 @@ interface FeedTabProps {
   onPledgePool: (poolId: string, amountCents: number) => Promise<void>
   onWithdrawPool: (poolId: string) => Promise<void>
   onRefundPool: (poolId: string) => Promise<void>
-  onSimulateExpirePool: (poolId: string) => Promise<void>
 }
 
 export function FeedTab({
@@ -43,7 +42,6 @@ export function FeedTab({
   onPledgePool,
   onWithdrawPool,
   onRefundPool,
-  onSimulateExpirePool,
 }: FeedTabProps) {
   const [playingPostId, setPlayingPostId] = useState<string | null>(null)
 
@@ -105,7 +103,6 @@ export function FeedTab({
           onPledge={onPledgePool}
           onWithdraw={onWithdrawPool}
           onRefund={onRefundPool}
-          onSimulateExpire={onSimulateExpirePool}
           onOpenProfile={onOpenProfile}
         />
       ) : (

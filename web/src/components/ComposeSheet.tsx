@@ -17,7 +17,6 @@ interface ComposeSheetProps {
   usageCaption?: string
   onOpenChange: (open: boolean) => void
   onPublish: (params: { body: string; tag: FeedTag }) => Promise<void>
-  onNeedAuth: () => void
 }
 
 const COMPOSE_TAGS: FeedTag[] = ['Community', 'Music', 'Video', 'Photo', 'Note']
@@ -30,7 +29,6 @@ export function ComposeSheet({
   usageCaption,
   onOpenChange,
   onPublish,
-  onNeedAuth,
 }: ComposeSheetProps) {
   const composerId = useId()
   const [draft, setDraft] = useState('')
@@ -47,12 +45,7 @@ export function ComposeSheet({
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
     const trimmed = draft.trim()
-    if (!trimmed) return
-    if (!session) {
-      onOpenChange(false)
-      onNeedAuth()
-      return
-    }
+    if (!trimmed || !session) return
 
     setError(null)
     setSaving(true)

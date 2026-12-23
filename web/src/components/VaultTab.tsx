@@ -1,6 +1,5 @@
 import { useState } from 'react'
-import { Check, ExternalLink, FileText, Lock, Plus } from 'lucide-react'
-import { AppleLogoIcon } from './Icons'
+import { Check, CreditCard, ExternalLink, FileText, Lock, Plus } from 'lucide-react'
 import { vaultRawHref } from '@/lib/api'
 import type { AuthSessionView, BillingUsageResponse, VaultItem } from '@/lib/types'
 
@@ -11,9 +10,8 @@ interface VaultTabProps {
   loading: boolean
   justSavedLabel?: string | null
   onOpenSaveSheet: () => void
-  onOpenApplePay: (tab?: 'plans' | 'credits') => void
+  onOpenBilling: (tab?: 'plans' | 'credits') => void
   onToggleAutoExtraUsage: (enabled: boolean) => Promise<void>
-  onNeedAuth: () => void
 }
 
 function formatDateShort(iso: string): string {
@@ -27,9 +25,8 @@ export function VaultTab({
   loading,
   justSavedLabel = null,
   onOpenSaveSheet,
-  onOpenApplePay,
+  onOpenBilling,
   onToggleAutoExtraUsage,
-  onNeedAuth,
 }: VaultTabProps) {
   const [togglingExtra, setTogglingExtra] = useState(false)
   const [extraError, setExtraError] = useState<string | null>(null)
@@ -59,30 +56,7 @@ export function VaultTab({
       style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))' }}
     >
       {/* Top Section: Plan & Usage or Calm Subscribe Card */}
-      {!session ? (
-        <section
-          aria-label="Subscribe to Forever"
-          className="pass-card-surface rounded-[20px] p-4 text-white"
-        >
-          <p className="text-[11px] font-medium tracking-wider text-white/55 uppercase">
-            Membership
-          </p>
-          <h2 className="mt-1 text-[19px] leading-tight font-semibold tracking-tight">
-            Subscribe to Forever
-          </h2>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-white/70">
-            Monthly plans from $4.99/mo with clear monthly usage and optional never-expiring extra credits.
-          </p>
-          <button
-            type="button"
-            onClick={onNeedAuth}
-            className="mt-3.5 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-white px-4 text-[14px] font-semibold text-black transition-opacity hover:opacity-90"
-          >
-            <AppleLogoIcon className="size-4" />
-            <span>Sign in to Get Started</span>
-          </button>
-        </section>
-      ) : !isSubscribed ? (
+      {!session ? null : !isSubscribed ? (
         <section
           aria-label="Subscribe to Forever"
           className="pass-card-surface rounded-[20px] p-4 text-white"
@@ -102,7 +76,7 @@ export function VaultTab({
           </div>
 
           <p className="mt-2 text-[13px] leading-relaxed text-white/70">
-            Prepaid monthly plans with transparent monthly usage and optional extra credits. Browse freely, subscribe in one tap when ready to post, chat, or save to Vault.
+            Prepaid monthly plans with transparent monthly usage and optional extra credits. Subscribe via Stripe Checkout when ready to post, chat, or save to Vault.
           </p>
 
           {usage && usage.extraCreditsCents > 0 && (
@@ -114,10 +88,10 @@ export function VaultTab({
 
           <button
             type="button"
-            onClick={() => onOpenApplePay('plans')}
+            onClick={() => onOpenBilling('plans')}
             className="mt-3.5 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-white px-4 text-[14px] font-semibold text-black transition-opacity hover:opacity-90"
           >
-            <AppleLogoIcon className="size-4" />
+            <CreditCard className="size-4" aria-hidden="true" />
             <span>Choose a Monthly Plan</span>
           </button>
         </section>
@@ -140,7 +114,7 @@ export function VaultTab({
               </span>
               <button
                 type="button"
-                onClick={() => onOpenApplePay('plans')}
+                onClick={() => onOpenBilling('plans')}
                 className="inline-flex min-h-[28px] items-center rounded-full border border-white/12 bg-black px-2.5 text-[11.5px] font-medium text-white transition-colors hover:border-white/25"
               >
                 Change
@@ -183,7 +157,7 @@ export function VaultTab({
 
               <button
                 type="button"
-                onClick={() => onOpenApplePay('credits')}
+                onClick={() => onOpenBilling('credits')}
                 className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-full bg-white px-3 text-[12px] font-semibold text-black transition-opacity hover:opacity-90"
               >
                 <Plus className="size-3.5 stroke-[2.4]" aria-hidden="true" />
@@ -247,10 +221,7 @@ export function VaultTab({
 
           <button
             type="button"
-            onClick={() => {
-              if (!session) onNeedAuth()
-              else onOpenSaveSheet()
-            }}
+            onClick={onOpenSaveSheet}
             className="inline-flex min-h-[32px] items-center gap-1 rounded-full bg-white px-3 text-[12px] font-semibold text-black transition-opacity hover:opacity-90"
           >
             <Plus className="size-3.5 stroke-[2.4]" aria-hidden="true" />

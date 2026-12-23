@@ -2,15 +2,11 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type {
-  ApplePayRequest,
-  CreateSessionRequest,
-  StewardEvaluateRequest,
-  TopUpRequest,
-} from "../shared/types.js";
+import type { CrowdfundPool } from "../shared/types.js";
 import {
   AuthService,
   clearSessionCookie,
+  extractBearerToken,
   setSessionCookie,
 } from "./auth.js";
 import {
@@ -21,7 +17,7 @@ import {
 import { ChatService } from "./chat.js";
 import { CreatorEarningsService } from "./earnings.js";
 import { FeedService } from "./feed.js";
-import { CrowdfundPoolService, type CrowdfundPool } from "./pools.js";
+import { CrowdfundPoolService } from "./pools.js";
 import { ProfileService } from "./profiles.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
 import { StewardPolicyEngine, verifyStewardAuditChain } from "./steward.js";
@@ -33,7 +29,7 @@ const PROJECT_ROOT = __dirname.endsWith(path.join("dist", "server"))
   ? path.resolve(__dirname, "..", "..")
   : path.resolve(__dirname, "..");
 
-const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024; // 8 MB to accommodate 5 MB base64 uploads
+const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
 const DEFAULT_WRITE_RPM = 90;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 
@@ -56,11 +52,10 @@ const STATIC_MIME_TYPES: Record<string, string> = {
 };
 
 function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
-  const payload = JSON.stringify(body);
   res.statusCode = statusCode;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
-  res.end(payload);
+  res.end(JSON.stringify(body));
 }
 
 async function readRawBody(req: http.IncomingMessage): Promise<Buffer> {
@@ -105,8 +100,7 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   if (!raw) return fallback;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-  return Math.floor(parsed);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
 }
 
 function createSlidingWindowRateLimiter(maxRequestsPerMinute: number) {
@@ -123,14 +117,16 @@ function createSlidingWindowRateLimiter(maxRequestsPerMinute: number) {
     if (active.length >= maxRequestsPerMinute) {
       buckets.set(clientIp, active);
       const oldestMs = active[0] ?? now;
-      const retryAfterSeconds = Math.max(1, Math.ceil((oldestMs + RATE_LIMIT_WINDOW_MS - now) / 1000));
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldestMs + RATE_LIMIT_WINDOW_MS - now) / 1000),
+      );
       return { allowed: false, retryAfterSeconds };
     }
 
     active.push(now);
     buckets.set(clientIp, active);
 
-    // Opportunistically prune stale IP entries to keep memory bounded
     if (buckets.size > 1024) {
       for (const [ip, timestamps] of buckets.entries()) {
         if (timestamps.length === 0 || timestamps[timestamps.length - 1] <= cutoff) {
@@ -151,10 +147,7 @@ function applySecurityHeaders(res: http.ServerResponse): void {
 
 function applyCors(req: http.IncomingMessage, res: http.ServerResponse): void {
   const origin = req.headers.origin;
-  if (
-    origin &&
-    /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)
-  ) {
+  if (origin && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Vary", "Origin");
@@ -179,7 +172,7 @@ function serveStaticWebDist(
       return;
     }
     res.end(
-      `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Forever Pass Backend</title></head><body style="font-family:system-ui,-apple-system,sans-serif;padding:32px;background:#0d0e12;color:#f4f5f7"><h1>Forever Pass Local Backend</h1><p>API is running locally on 127.0.0.1. Build <code>web/dist</code> to serve the mobile app UI here.</p><p><a href="/api/health" style="color:#60a5fa">/api/health</a> | <a href="/api/billing/plans" style="color:#60a5fa">/api/billing/plans</a> | <a href="/api/watch" style="color:#60a5fa">/api/watch</a></p></body></html>`,
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Forever Backend</title></head><body style="font-family:system-ui,-apple-system,sans-serif;padding:32px;background:#0d0e12;color:#f4f5f7"><h1>Forever Backend</h1><p>API is running. Build <code>web/dist</code> to serve the mobile PWA UI here.</p><p><a href="/api/health" style="color:#60a5fa">/api/health</a> | <a href="/api/auth/config" style="color:#60a5fa">/api/auth/config</a></p></body></html>`,
     );
     return;
   }
@@ -202,7 +195,6 @@ function serveStaticWebDist(
   }
 
   if (!fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) {
-    // SPA fallback to index.html for client-side routes
     targetPath = path.join(resolvedDist, "index.html");
     if (!fs.existsSync(targetPath)) {
       res.statusCode = 404;
@@ -239,43 +231,44 @@ export interface CreateAppOptions {
   stewardVaultSecret?: string;
   remoteStewardApiUrl?: string | null;
   remoteStewardApiKey?: string | null;
+  stripeSecretKey?: string | null;
   stripeWebhookSecret?: string | null;
+  allowLocalTestBilling?: boolean;
+  privyAppId?: string | null;
+  privyAppSecret?: string | null;
+  privyJwksUrl?: string | null;
+  solanaRpcUrl?: string | null;
+  iqSenderUrl?: string | null;
+  dryRun?: boolean;
   writeRpm?: number;
-  mode?: string;
 }
 
-export interface AppInstance {
-  server: http.Server;
-  mode: string;
-  writeRpm: number;
-  steward: StewardPolicyEngine;
-  billing: BillingEngine;
-  relayer: GaslessSponsorRelayer;
-  auth: AuthService;
-  watch: WatchService;
-  feed: FeedService;
-  earnings: CreatorEarningsService;
-  pools: CrowdfundPoolService;
-  profiles: ProfileService;
-  chat: ChatService;
-  vault: VaultService;
-}
-
-export function createApp(options?: CreateAppOptions): AppInstance {
+export function createApp(options?: CreateAppOptions) {
   const port = options?.port ?? Number(process.env.PORT || 4186);
-  const mode = (options?.mode ?? process.env.FOREVER_MODE ?? "local-dry-run").trim() || "local-dry-run";
+  const dryRun = options?.dryRun ?? process.env.FOREVER_DRY_RUN === "true";
+  const mode = dryRun ? "local-dry-run" : "production";
   const writeRpm =
     typeof options?.writeRpm === "number" && Number.isFinite(options.writeRpm) && options.writeRpm > 0
       ? Math.floor(options.writeRpm)
       : parsePositiveInt(process.env.FOREVER_WRITE_RPM, DEFAULT_WRITE_RPM);
   const checkWriteRateLimit = createSlidingWindowRateLimiter(writeRpm);
 
-  const resolveStripeWebhookSecret = (): string => {
-    if (options?.stripeWebhookSecret !== undefined) {
-      return (options.stripeWebhookSecret || "").trim();
-    }
-    return (process.env.STRIPE_WEBHOOK_SECRET || "").trim();
-  };
+  const resolveStripeSecretKey = (): string =>
+    (options?.stripeSecretKey !== undefined
+      ? options.stripeSecretKey || ""
+      : process.env.STRIPE_SECRET_KEY || ""
+    ).trim();
+
+  const resolveStripeWebhookSecret = (): string =>
+    (options?.stripeWebhookSecret !== undefined
+      ? options.stripeWebhookSecret || ""
+      : process.env.STRIPE_WEBHOOK_SECRET || ""
+    ).trim();
+
+  const isLocalTestBillingAllowed = (): boolean =>
+    options?.allowLocalTestBilling !== undefined
+      ? options.allowLocalTestBilling
+      : process.env.FOREVER_ALLOW_LOCAL_TEST_BILLING === "true";
 
   const dataDir =
     options?.dataDir ||
@@ -284,8 +277,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         ? path.dirname(options.vaultStorageDir)
         : options.vaultStorageDir
       : path.join(PROJECT_ROOT, "data"));
-  const vaultStorageDir =
-    options?.vaultStorageDir || path.join(dataDir, "vault");
+  const vaultStorageDir = options?.vaultStorageDir || path.join(dataDir, "vault");
   const webDistDir = options?.webDistDir || path.join(PROJECT_ROOT, "web", "dist");
 
   const steward = new StewardPolicyEngine({
@@ -293,15 +285,44 @@ export function createApp(options?: CreateAppOptions): AppInstance {
     remoteApiUrl: options?.remoteStewardApiUrl,
     remoteApiKey: options?.remoteStewardApiKey,
   });
-  const billing = new BillingEngine(steward, { mode });
-  const relayer = new GaslessSponsorRelayer(steward);
-  const auth = new AuthService(steward, billing, relayer);
+  const billing = new BillingEngine(steward);
+  const relayer = new GaslessSponsorRelayer(steward, {
+    dryRun,
+    solanaRpcUrl: options?.solanaRpcUrl,
+    iqSenderUrl: options?.iqSenderUrl,
+  });
+  const auth = new AuthService(steward, billing, relayer, {
+    privyAppId: options?.privyAppId,
+    privyAppSecret: options?.privyAppSecret,
+    privyJwksUrl: options?.privyJwksUrl,
+  });
   const watch = new WatchService({ videoDir: options?.videoDir });
   const feed = new FeedService(watch, billing, relayer, dataDir);
-  const earnings = new CreatorEarningsService(billing, feed, dataDir, { mode });
-  const pools = new CrowdfundPoolService(billing, { dataDir });
+  const earnings = new CreatorEarningsService(billing, feed, dataDir);
+  const pools = new CrowdfundPoolService(billing, {
+    dataDir,
+    signer: {
+      async signInscription({ userId, sha256, sizeBytes }) {
+        const sponsored = await relayer.sponsorCodeInAction({
+          userId,
+          action: "pool.inscribe",
+          payloadBytes: Math.min(sizeBytes, 1024),
+          contentSha256: sha256,
+        });
+        if (!sponsored.ok) {
+          const err = new Error(sponsored.error) as Error & { statusCode?: number };
+          err.statusCode = sponsored.statusCode;
+          throw err;
+        }
+        return {
+          txSignature: sponsored.receipt.txSignature,
+          chunkCount: Math.max(1, Math.ceil(sizeBytes / 800)),
+        };
+      },
+    },
+  });
   const profiles = new ProfileService(auth, feed, steward, dataDir);
-  const chat = new ChatService(auth, billing, steward);
+  const chat = new ChatService(auth, billing, steward, dataDir);
   const vault = new VaultService(vaultStorageDir, billing, relayer);
 
   const enrichPoolAvatars = (pool: CrowdfundPool): CrowdfundPool => {
@@ -314,6 +335,46 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return avatarUrl ? { ...patron, avatarUrl } : patron;
       }),
     };
+  };
+
+  const handleStripeWebhook = async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    const webhookSecret = resolveStripeWebhookSecret();
+    if (!webhookSecret) {
+      sendJson(res, 501, {
+        error: "Stripe webhook verification is not configured (STRIPE_WEBHOOK_SECRET is missing)",
+      });
+      return;
+    }
+
+    const rawBody = (await readRawBody(req)).toString("utf8");
+    const sigHeaderRaw = req.headers["stripe-signature"];
+    const sigHeader = Array.isArray(sigHeaderRaw) ? sigHeaderRaw[0] : sigHeaderRaw;
+
+    const sigCheck = verifyStripeWebhookSignature(rawBody, sigHeader, webhookSecret);
+    if (!sigCheck.valid) {
+      sendJson(res, 401, { error: sigCheck.error || "Invalid Stripe webhook signature" });
+      return;
+    }
+
+    let parsedEvent: unknown;
+    try {
+      parsedEvent = JSON.parse(rawBody);
+    } catch {
+      sendJson(res, 400, { error: "Invalid JSON payload in Stripe webhook body" });
+      return;
+    }
+
+    if (!parsedEvent || typeof parsedEvent !== "object" || Array.isArray(parsedEvent)) {
+      sendJson(res, 400, { error: "Stripe webhook payload must be a JSON object" });
+      return;
+    }
+
+    const result = billing.processStripeWebhookEvent(parsedEvent as StripeWebhookEventPayload);
+    if (!result.ok) {
+      sendJson(res, result.statusCode, { error: result.error });
+      return;
+    }
+    sendJson(res, 200, result);
   };
 
   const server = http.createServer(async (req, res) => {
@@ -331,7 +392,6 @@ export function createApp(options?: CreateAppOptions): AppInstance {
     const method = (req.method || "GET").toUpperCase();
 
     try {
-      // Static web/dist files for any non-API path
       if (!pathname.startsWith("/api/") && pathname !== "/api") {
         if (method !== "GET" && method !== "HEAD") {
           sendJson(res, 405, { error: "Method not allowed" });
@@ -341,7 +401,6 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
-      // Sliding-window write rate limiting on POST / PUT /api/*
       if (method === "POST" || method === "PUT") {
         const clientIp = req.socket.remoteAddress || "unknown";
         const limit = checkWriteRateLimit(clientIp);
@@ -355,15 +414,16 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         }
       }
 
-      // ------------------------------------------------------------------
       // Health
-      // ------------------------------------------------------------------
       if (pathname === "/api/health" && method === "GET") {
         sendJson(res, 200, {
           ok: true,
-          service: "iq-pass-mobile",
+          service: "forever",
           mode,
-          mainnetBroadcast: false,
+          dryRun,
+          mainnetBroadcast: relayer.isBroadcastConfigured(),
+          privyEnabled: auth.isPrivyEnabled(),
+          billingEnabled: resolveStripeSecretKey().length > 0,
           port,
           stewardMode: steward.getMode(),
           stripeWebhookConfigured: resolveStripeWebhookSecret().length > 0,
@@ -373,9 +433,17 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
-      // ------------------------------------------------------------------
-      // Auth & Zero-Crypto Onboarding
-      // ------------------------------------------------------------------
+      // Auth & Config
+      if (pathname === "/api/auth/config" && method === "GET") {
+        sendJson(res, 200, {
+          privyEnabled: auth.isPrivyEnabled(),
+          privyAppId: auth.getPrivyAppId(),
+          billingEnabled: resolveStripeSecretKey().length > 0,
+          broadcastEnabled: relayer.isBroadcastConfigured(),
+        });
+        return;
+      }
+
       if (pathname === "/api/auth/session" && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
@@ -393,13 +461,46 @@ export function createApp(options?: CreateAppOptions): AppInstance {
 
       if (pathname === "/api/auth/session" && method === "POST") {
         const body = await readJsonBody(req);
-        const result = auth.createOrSignIn(body as unknown as CreateSessionRequest);
+        const result = auth.createOrSignIn({
+          handle: typeof body.handle === "string" ? body.handle : "",
+          displayName: typeof body.displayName === "string" ? body.displayName : undefined,
+          email: typeof body.email === "string" ? body.email : undefined,
+          dmPublicKeyHex: typeof body.dmPublicKeyHex === "string" ? body.dmPublicKeyHex : undefined,
+        });
         if (!result.ok) {
           sendJson(res, 400, { error: result.error });
           return;
         }
         profiles.ensureProfileForUser(result.user);
-        await chat.ensureWelcomeMessagesForUser(result.user);
+        setSessionCookie(res, result.token);
+        sendJson(res, 201, {
+          token: result.token,
+          session: auth.toSessionView(result.user, result.billing),
+          billing: result.billing,
+        });
+        return;
+      }
+
+      if (pathname === "/api/auth/privy" && method === "POST") {
+        const body = await readJsonBody(req);
+        const privyToken =
+          (typeof body.identityToken === "string" && body.identityToken) ||
+          (typeof body.accessToken === "string" && body.accessToken) ||
+          (typeof body.token === "string" && body.token) ||
+          extractBearerToken(req) ||
+          "";
+        const result = await auth.signInWithPrivy({
+          token: privyToken,
+          handle: typeof body.handle === "string" ? body.handle : undefined,
+          displayName: typeof body.displayName === "string" ? body.displayName : undefined,
+          solanaAddress: typeof body.solanaAddress === "string" ? body.solanaAddress : undefined,
+          dmPublicKeyHex: typeof body.dmPublicKeyHex === "string" ? body.dmPublicKeyHex : undefined,
+        });
+        if (!result.ok) {
+          sendJson(res, result.statusCode, { error: result.error });
+          return;
+        }
+        profiles.ensureProfileForUser(result.user);
         setSessionCookie(res, result.token);
         sendJson(res, 201, {
           token: result.token,
@@ -416,9 +517,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
-      // ------------------------------------------------------------------
-      // Under the Hood: Steward & Solana (explicitly opt-in advanced route)
-      // ------------------------------------------------------------------
+      // Account Advanced & Steward Audit
       if (pathname === "/api/account/advanced" && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
@@ -441,14 +540,10 @@ export function createApp(options?: CreateAppOptions): AppInstance {
           sendJson(res, 400, { error: "Passphrase must be at least 8 characters" });
           return;
         }
-        const exported = steward.exportEncryptedVaultBackup(user.userId, passphrase);
-        sendJson(res, 200, exported);
+        sendJson(res, 200, steward.exportEncryptedVaultBackup(user.userId, passphrase));
         return;
       }
 
-      // ------------------------------------------------------------------
-      // Steward Policy Evaluator & Audit Log
-      // ------------------------------------------------------------------
       if (pathname === "/api/steward/audit" && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
@@ -472,22 +567,22 @@ export function createApp(options?: CreateAppOptions): AppInstance {
           sendJson(res, 401, { error: "Sign in to evaluate Steward policy" });
           return;
         }
-        const body = (await readJsonBody(req)) as unknown as StewardEvaluateRequest;
+        const body = await readJsonBody(req);
         const result = await steward.evaluatePolicy({
           userId: user.userId,
-          action: body.action || "policy.check",
-          programId: body.programId || "",
-          estimatedRentLamports: body.estimatedRentLamports ?? 0,
-          lamportsTransfer: body.lamportsTransfer ?? 0,
+          action: typeof body.action === "string" && body.action ? body.action : "policy.check",
+          programId: typeof body.programId === "string" ? body.programId : "",
+          estimatedRentLamports:
+            typeof body.estimatedRentLamports === "number" ? body.estimatedRentLamports : 0,
+          lamportsTransfer:
+            typeof body.lamportsTransfer === "number" ? body.lamportsTransfer : 0,
           recordSpend: false,
         });
         sendJson(res, result.allowed ? 200 : 403, result);
         return;
       }
 
-      // ------------------------------------------------------------------
-      // Billing & Apple Pay Subscriptions
-      // ------------------------------------------------------------------
+      // Billing & Real Stripe Checkout / Webhooks
       if (pathname === "/api/billing/plans" && method === "GET") {
         sendJson(res, 200, billing.getPlansResponse());
         return;
@@ -496,37 +591,68 @@ export function createApp(options?: CreateAppOptions): AppInstance {
       if (pathname === "/api/billing/usage" && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
-          sendJson(res, 401, { error: "Sign in to view your Forever Credits" });
+          sendJson(res, 401, { error: "Sign in to view your Forever usage" });
           return;
         }
         sendJson(res, 200, billing.getUsage(user.userId));
         return;
       }
 
-      if (pathname === "/api/billing/apple-pay" && method === "POST") {
+      if (pathname === "/api/billing/checkout" && method === "POST") {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
-          sendJson(res, 401, { error: "Sign in before subscribing with Apple Pay" });
+          sendJson(res, 401, { error: "Sign in before starting checkout" });
           return;
         }
-        const body = (await readJsonBody(req)) as unknown as ApplePayRequest;
-        const result = billing.processApplePay(user.userId, body);
+        const body = await readJsonBody(req);
+        const origin =
+          (typeof req.headers.origin === "string" && /^https?:\/\//i.test(req.headers.origin)
+            ? req.headers.origin
+            : null) || `${url.protocol}//${url.host}`;
+        const result = await billing.createStripeCheckoutSession(
+          user.userId,
+          {
+            planId: typeof body.planId === "string" ? body.planId : undefined,
+            packId: typeof body.packId === "string" ? body.packId : undefined,
+            successUrl:
+              typeof body.successUrl === "string" && body.successUrl.trim()
+                ? body.successUrl.trim()
+                : `${origin}/?checkout=success`,
+            cancelUrl:
+              typeof body.cancelUrl === "string" && body.cancelUrl.trim()
+                ? body.cancelUrl.trim()
+                : `${origin}/?checkout=cancel`,
+          },
+          resolveStripeSecretKey(),
+        );
         if (!result.ok) {
-          sendJson(res, 400, { error: result.error });
+          sendJson(res, result.statusCode, { error: result.error });
           return;
         }
         sendJson(res, 200, result);
         return;
       }
 
-      if (pathname === "/api/billing/topup" && method === "POST") {
+      if (
+        (pathname === "/api/billing/apple-pay" || pathname === "/api/billing/topup") &&
+        method === "POST"
+      ) {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
-          sendJson(res, 401, { error: "Sign in before purchasing Extra Usage credits" });
+          sendJson(res, 401, { error: "Sign in required" });
           return;
         }
-        const body = (await readJsonBody(req)) as unknown as TopUpRequest;
-        const result = billing.processExtraCreditsTopUp(user.userId, body);
+        if (!isLocalTestBillingAllowed()) {
+          sendJson(res, 503, {
+            error: "Billing not configured. Use Stripe Checkout (/api/billing/checkout).",
+          });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = billing.applyLocalTestBilling(user.userId, {
+          planId: pathname === "/api/billing/apple-pay" && typeof body.planId === "string" ? body.planId : undefined,
+          packId: pathname === "/api/billing/topup" && typeof body.packId === "string" ? body.packId : undefined,
+        });
         if (!result.ok) {
           sendJson(res, 400, { error: result.error });
           return;
@@ -546,60 +672,22 @@ export function createApp(options?: CreateAppOptions): AppInstance {
           sendJson(res, 400, { error: "Expected boolean field 'enabled'" });
           return;
         }
-        const usage = billing.setAutoUseExtraCredits(user.userId, body.enabled);
-        sendJson(res, 200, { ok: true, usage });
+        sendJson(res, 200, { ok: true, usage: billing.setAutoUseExtraCredits(user.userId, body.enabled) });
         return;
       }
 
-      if (pathname === "/api/billing/webhook/stripe" && method === "POST") {
-        const webhookSecret = resolveStripeWebhookSecret();
-        if (!webhookSecret) {
-          sendJson(res, 501, {
-            error: "Stripe webhook verification is not configured (STRIPE_WEBHOOK_SECRET is missing)",
-          });
-          return;
-        }
-
-        const rawBodyBuf = await readRawBody(req);
-        const rawBody = rawBodyBuf.toString("utf8");
-        const sigHeaderRaw = req.headers["stripe-signature"];
-        const sigHeader = Array.isArray(sigHeaderRaw) ? sigHeaderRaw[0] : sigHeaderRaw;
-
-        const sigCheck = verifyStripeWebhookSignature(rawBody, sigHeader, webhookSecret);
-        if (!sigCheck.valid) {
-          sendJson(res, 401, { error: sigCheck.error || "Invalid Stripe webhook signature" });
-          return;
-        }
-
-        let parsedEvent: unknown;
-        try {
-          parsedEvent = JSON.parse(rawBody);
-        } catch {
-          sendJson(res, 400, { error: "Invalid JSON payload in Stripe webhook body" });
-          return;
-        }
-
-        if (!parsedEvent || typeof parsedEvent !== "object" || Array.isArray(parsedEvent)) {
-          sendJson(res, 400, { error: "Stripe webhook payload must be a JSON object" });
-          return;
-        }
-
-        const result = billing.processStripeWebhookEvent(parsedEvent as StripeWebhookEventPayload);
-        if (!result.ok) {
-          sendJson(res, result.statusCode, { error: result.error });
-          return;
-        }
-        sendJson(res, 200, result);
+      if (
+        (pathname === "/api/webhooks/stripe" || pathname === "/api/billing/webhook/stripe") &&
+        method === "POST"
+      ) {
+        await handleStripeWebhook(req, res);
         return;
       }
 
-      // ------------------------------------------------------------------
       // Live Feed
-      // ------------------------------------------------------------------
       if (pathname === "/api/feed" && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
-        const result = await feed.getFeed(user);
-        sendJson(res, 200, result);
+        sendJson(res, 200, await feed.getFeed(user));
         return;
       }
 
@@ -632,13 +720,11 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         const user = auth.getUserFromRequest(req, url);
         const actorKey = user?.userId || req.socket.remoteAddress || "guest";
         const isSubscriber = user ? billing.isActiveSubscriber(user.userId) : false;
-        const result = feed.toggleLike(
-          decodeURIComponent(likeMatch[1]),
-          actorKey,
-          user?.handle,
-          isSubscriber,
+        sendJson(
+          res,
+          200,
+          feed.toggleLike(decodeURIComponent(likeMatch[1]), actorKey, user?.handle, isSubscriber),
         );
-        sendJson(res, 200, result);
         return;
       }
 
@@ -668,17 +754,14 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
-      // ------------------------------------------------------------------
-      // Subscriber-Funded Creator Earnings
-      // ------------------------------------------------------------------
+      // Creator Earnings
       if (pathname === "/api/earnings/me" && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
           sendJson(res, 401, { error: "Sign in to view your creator earnings" });
           return;
         }
-        const summary = await earnings.getEarningsForUser(user);
-        sendJson(res, 200, summary);
+        sendJson(res, 200, await earnings.getEarningsForUser(user));
         return;
       }
 
@@ -697,9 +780,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
-      // ------------------------------------------------------------------
-      // Crowdfund-to-Inscribe Refundable Escrow Pools
-      // ------------------------------------------------------------------
+      // Crowdfund Pools
       if (pathname === "/api/pools" && method === "GET") {
         const viewer = auth.getUserFromRequest(req, url);
         const list = pools.listPools(viewer?.userId).map(enrichPoolAvatars);
@@ -715,11 +796,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         }
         const body = await readJsonBody(req);
         const created = pools.createPool(
-          {
-            userId: user.userId,
-            handle: user.handle,
-            displayName: user.displayName,
-          },
+          { userId: user.userId, handle: user.handle, displayName: user.displayName },
           {
             title: typeof body.title === "string" ? body.title : "",
             description: typeof body.description === "string" ? body.description : "",
@@ -752,11 +829,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         }
         const body = await readJsonBody(req);
         const result = await pools.pledgeToPool(
-          {
-            userId: user.userId,
-            handle: user.handle,
-            displayName: user.displayName,
-          },
+          { userId: user.userId, handle: user.handle, displayName: user.displayName },
           decodeURIComponent(poolPledgeMatch[1]),
           body.amountCents as number,
         );
@@ -827,34 +900,6 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
-      const poolExpireTestMatch = pathname.match(/^\/api\/pools\/([^/]+)\/expire-test$/);
-      if (poolExpireTestMatch && method === "POST") {
-        const user = auth.getUserFromRequest(req, url);
-        if (!user) {
-          sendJson(res, 401, { error: "Sign in to test pool expiry" });
-          return;
-        }
-        if (mode !== "local-dry-run") {
-          sendJson(res, 403, {
-            error: "Simulated pool expiry is only available in local-dry-run mode.",
-          });
-          return;
-        }
-        const result = pools.simulateExpireForLocalTest(
-          decodeURIComponent(poolExpireTestMatch[1]),
-          user.userId,
-        );
-        if (!result.ok) {
-          sendJson(res, result.statusCode, { error: result.error });
-          return;
-        }
-        sendJson(res, 200, {
-          ok: true,
-          pool: enrichPoolAvatars(result.pool),
-        });
-        return;
-      }
-
       const poolDetailMatch = pathname.match(/^\/api\/pools\/([^/]+)$/);
       if (poolDetailMatch && method === "GET") {
         const viewer = auth.getUserFromRequest(req, url);
@@ -867,6 +912,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
+      // Feed Comments
       const commentsMatch = pathname.match(/^\/api\/feed\/([^/]+)\/comments$/);
       if (commentsMatch && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
@@ -906,13 +952,10 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
-      // ------------------------------------------------------------------
-      // Live Watch & Instant Range Video Streaming
-      // ------------------------------------------------------------------
+      // Live Watch & Range Video Streaming
       if (pathname === "/api/watch" && method === "GET") {
         const forceRefresh = url.searchParams.get("refresh") === "1";
-        const catalog = await watch.getWatchCatalog(forceRefresh);
-        sendJson(res, 200, catalog);
+        sendJson(res, 200, await watch.getWatchCatalog(forceRefresh));
         return;
       }
 
@@ -928,9 +971,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
-      // ------------------------------------------------------------------
-      // On-Chain Permanent Profiles
-      // ------------------------------------------------------------------
+      // Profiles
       if (pathname === "/api/profiles/me" && method === "PUT") {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
@@ -939,7 +980,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         }
         const body = await readJsonBody(req);
         if ("avatarUrl" in body && body.avatarUrl !== undefined && typeof body.avatarUrl !== "string") {
-          sendJson(res, 400, { error: "Profile picture must be a valid image URL or base64 image." });
+          sendJson(res, 400, { error: "Profile picture must be a valid base64 PNG, JPEG, or WebP image." });
           return;
         }
         const updated = await profiles.updateMyProfile(user, {
@@ -986,10 +1027,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
       const profileMatch = pathname.match(/^\/api\/profiles\/([^/]+)$/);
       if (profileMatch && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
-        const detail = await profiles.getProfileDetail(
-          decodeURIComponent(profileMatch[1]),
-          user,
-        );
+        const detail = await profiles.getProfileDetail(decodeURIComponent(profileMatch[1]), user);
         if (!detail) {
           sendJson(res, 404, { error: "Profile not found" });
           return;
@@ -998,17 +1036,14 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         return;
       }
 
-      // ------------------------------------------------------------------
-      // Private E2E Encrypted Chat (SolChat-compatible, Fail-Closed)
-      // ------------------------------------------------------------------
+      // E2E Encrypted Chat
       if (pathname === "/api/chat" && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
           sendJson(res, 401, { error: "Sign in to open encrypted chats" });
           return;
         }
-        const overview = await chat.getChatOverview(user);
-        sendJson(res, 200, overview);
+        sendJson(res, 200, chat.getChatOverview(user));
         return;
       }
 
@@ -1026,7 +1061,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
           sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid key" });
           return;
         }
-        const overview = await chat.getChatOverview(user);
+        const overview = chat.getChatOverview(user);
         sendJson(res, 200, {
           ok: true,
           handle: user.handle,
@@ -1044,8 +1079,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
           return;
         }
         const q = url.searchParams.get("q") || "";
-        const users = await chat.listDirectory(q, user.handle);
-        sendJson(res, 200, { users });
+        sendJson(res, 200, { users: chat.listDirectory(q, user.handle) });
         return;
       }
 
@@ -1056,7 +1090,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
           return;
         }
         const peer = url.searchParams.get("peer") || "";
-        const result = await chat.getThreadMessages(user, peer);
+        const result = chat.getThreadMessages(user, peer);
         if (!result.ok) {
           sendJson(res, result.statusCode, { error: result.error });
           return;
@@ -1079,16 +1113,13 @@ export function createApp(options?: CreateAppOptions): AppInstance {
         }
         sendJson(res, 201, {
           message: result.message,
-          reply: result.reply,
           usage: result.usage,
           auditEntry: result.auditEntry,
         });
         return;
       }
 
-      // ------------------------------------------------------------------
       // Permanent Vault
-      // ------------------------------------------------------------------
       if (pathname === "/api/vault" && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
@@ -1163,6 +1194,7 @@ export function createApp(options?: CreateAppOptions): AppInstance {
   return {
     server,
     mode,
+    dryRun,
     writeRpm,
     steward,
     billing,

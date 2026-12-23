@@ -10,7 +10,7 @@ const app = createApp({ port: PORT });
 
 app.server.listen(PORT, HOST, () => {
   console.log(
-    `[forever] Backend listening on http://${HOST}:${PORT} (mode=${app.mode}, mainnetBroadcast=false, steward=${app.steward.getMode()}, writeRpm=${app.writeRpm})`,
+    `[forever] Backend listening on http://${HOST}:${PORT} (mode=${app.mode}, mainnetBroadcast=${app.relayer.isBroadcastConfigured()}, privy=${app.auth.isPrivyEnabled()}, steward=${app.steward.getMode()}, writeRpm=${app.writeRpm})`,
   );
 });
 
