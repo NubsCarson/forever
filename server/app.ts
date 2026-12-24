@@ -303,7 +303,7 @@ export function createApp(options?: CreateAppOptions) {
     subscribed: earnings.isActiveCreatorSubscriber(viewerHandle, creatorHandle),
     priceCents: profiles.getSubscriptionPriceCents(creatorHandle),
   }));
-  const chat = new ChatService(auth, billing, steward, dataDir);
+  const chat = new ChatService(auth, billing, steward, profiles, dataDir);
   const vault = new VaultService(vaultStorageDir, billing, relayer);
 
   const handleStripeWebhook = async (req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -635,7 +635,7 @@ export function createApp(options?: CreateAppOptions) {
       if (pathname === "/api/billing/extra-usage" && method === "POST") {
         const user = auth.getUserFromRequest(req, url);
         if (!user) {
-          sendJson(res, 401, { error: "Sign in to update Extra Usage preferences" });
+          sendJson(res, 401, { error: "Sign in to update Extra Credits preferences" });
           return;
         }
         const body = await readJsonBody(req);
@@ -853,7 +853,7 @@ export function createApp(options?: CreateAppOptions) {
           sendJson(res, 401, { error: "Sign in to tip a creator" });
           return;
         }
-        const targetProfile = profiles.resolveProfile(decodeURIComponent(tipMatch[1]));
+        const targetProfile = await profiles.resolveProfileAsync(decodeURIComponent(tipMatch[1]));
         if (!targetProfile) {
           sendJson(res, 404, { error: "Profile not found" });
           return;
@@ -880,7 +880,9 @@ export function createApp(options?: CreateAppOptions) {
           sendJson(res, 401, { error: "Sign in to subscribe to a creator" });
           return;
         }
-        const targetProfile = profiles.resolveProfile(decodeURIComponent(subscribeMatch[1]));
+        const targetProfile = await profiles.resolveProfileAsync(
+          decodeURIComponent(subscribeMatch[1]),
+        );
         if (!targetProfile) {
           sendJson(res, 404, { error: "Profile not found" });
           return;
@@ -913,7 +915,9 @@ export function createApp(options?: CreateAppOptions) {
           sendJson(res, 401, { error: "Sign in to manage your subscription" });
           return;
         }
-        const targetProfile = profiles.resolveProfile(decodeURIComponent(subscribeMatch[1]));
+        const targetProfile = await profiles.resolveProfileAsync(
+          decodeURIComponent(subscribeMatch[1]),
+        );
         if (!targetProfile) {
           sendJson(res, 404, { error: "Profile not found" });
           return;
@@ -937,7 +941,7 @@ export function createApp(options?: CreateAppOptions) {
           sendJson(res, 401, { error: "Sign in to follow profiles" });
           return;
         }
-        const toggled = profiles.toggleFollow(user, decodeURIComponent(followMatch[1]));
+        const toggled = await profiles.toggleFollow(user, decodeURIComponent(followMatch[1]));
         if (!toggled.ok) {
           sendJson(res, toggled.statusCode, { error: toggled.error });
           return;
@@ -984,6 +988,7 @@ export function createApp(options?: CreateAppOptions) {
         const pubHex = typeof body.dmPublicKeyHex === "string" ? body.dmPublicKeyHex : "";
         try {
           auth.updateDeviceDmPublicKey(user.userId, pubHex);
+          profiles.ensureProfileForUser(user);
         } catch (err) {
           sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid key" });
           return;

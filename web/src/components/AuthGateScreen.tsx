@@ -4,7 +4,7 @@ import { ForeverBrandMark } from './Icons'
 
 interface AuthGateScreenProps {
   authConfig: AuthConfigResponse | null
-  onLocalSignIn: (params: { handle: string; displayName: string }) => Promise<void>
+  onLocalSignIn: (params: { handle: string; displayName?: string }) => Promise<void>
   onPrivySignIn: (params: { token: string; handle?: string; displayName?: string }) => Promise<void>
 }
 
@@ -40,12 +40,9 @@ export function AuthGateScreen({
       }
       setBusy(true)
       try {
-        const display = cleanHandle
-          ? cleanHandle.charAt(0).toUpperCase() + cleanHandle.slice(1)
-          : undefined
         await onPrivySignIn({
           token,
-          ...(cleanHandle ? { handle: `@${cleanHandle.toLowerCase()}`, displayName: display } : {}),
+          ...(cleanHandle ? { handle: `@${cleanHandle.toLowerCase()}` } : {}),
         })
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Sign in failed. Please try again.')
@@ -62,10 +59,8 @@ export function AuthGateScreen({
 
     setBusy(true)
     try {
-      const display = cleanHandle.charAt(0).toUpperCase() + cleanHandle.slice(1)
       await onLocalSignIn({
         handle: `@${cleanHandle.toLowerCase()}`,
-        displayName: display,
       })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign in did not complete. Please try again.')

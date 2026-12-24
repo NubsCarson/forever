@@ -250,7 +250,10 @@ export function ProfileView({
 
   const profile = detail?.profile ?? null
   const effectiveTab: ProfileTab =
-    !profile?.isOwnProfile && activeTab === 'likes' ? 'posts' : activeTab
+    (!profile?.isOwnProfile && activeTab === 'likes') ||
+    (profile?.isOnChainAuthor && activeTab === 'exclusive')
+      ? 'posts'
+      : activeTab
 
   const combinedMediaPosts = (() => {
     if (!detail) return []
@@ -282,11 +285,16 @@ export function ProfileView({
         { id: 'media', label: 'Media' },
         { id: 'likes', label: 'Likes', showLock: true },
       ]
-    : [
-        { id: 'posts', label: 'Posts' },
-        { id: 'exclusive', label: 'Exclusive', showLock: true },
-        { id: 'media', label: 'Media' },
-      ]
+    : profile?.isOnChainAuthor
+      ? [
+          { id: 'posts', label: 'Posts' },
+          { id: 'media', label: 'Media' },
+        ]
+      : [
+          { id: 'posts', label: 'Posts' },
+          { id: 'exclusive', label: 'Exclusive', showLock: true },
+          { id: 'media', label: 'Media' },
+        ]
 
   return (
     <section
@@ -353,7 +361,9 @@ export function ProfileView({
             <div className="px-6 py-16 text-center">
               <p className="text-[16px] font-bold text-[#e7e9ea]">Profile not found</p>
               <p className="mt-1 text-[14px] text-[#71767b]">
-                {error || 'This handle does not exist yet.'}
+                {error && error.trim().toLowerCase() !== 'profile not found'
+                  ? error
+                  : 'This handle has not joined Forever yet.'}
               </p>
             </div>
           ) : (
@@ -392,7 +402,7 @@ export function ProfileView({
                     />
                   </div>
 
-                  <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 pt-2.5">
+                  <div className="flex shrink-0 items-center justify-end gap-1.5 pt-2.5">
                     {profile.isOwnProfile ? (
                       <>
                         {onOpenBilling && (
@@ -414,49 +424,32 @@ export function ProfileView({
                       </>
                     ) : (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => onMessageUser(profile.handle)}
-                          aria-label={`Message ${profile.displayName}`}
-                          className="inline-flex size-[34px] shrink-0 items-center justify-center rounded-full border border-[#2f3336] bg-black text-[#e7e9ea] transition-colors hover:bg-[#16181c]"
-                        >
-                          <MessageCircle className="size-4" aria-hidden="true" />
-                        </button>
+                        {!profile.isOnChainAuthor && (
+                          <button
+                            type="button"
+                            onClick={() => onMessageUser(profile.handle)}
+                            aria-label={`Message ${profile.displayName}`}
+                            className="inline-flex size-[34px] shrink-0 items-center justify-center rounded-full border border-[#2f3336] bg-black text-[#e7e9ea] transition-colors hover:bg-[#16181c]"
+                          >
+                            <MessageCircle className="size-4" aria-hidden="true" />
+                          </button>
+                        )}
                         {onOpenTip && (
                           <button
                             type="button"
                             onClick={() => onOpenTip(profile)}
                             aria-label={`Tip ${profile.displayName}`}
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-[#2f3336] bg-black px-3 text-[13px] font-bold text-[#e7e9ea] transition-colors hover:bg-[#16181c]"
+                            className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-full border border-[#2f3336] bg-black px-3 text-[13px] font-bold text-[#e7e9ea] transition-colors hover:bg-[#16181c]"
                           >
                             <DollarSign className="size-3.5" aria-hidden="true" />
                             <span>Tip</span>
                           </button>
                         )}
-                        {(profile.subscriptionsEnabled || profile.isSubscribedToCreator) &&
-                          onSubscribeCreator && (
-                            <button
-                              type="button"
-                              disabled={subBusy}
-                              onClick={() => void handleSubscriptionAction()}
-                              className={`inline-flex min-h-[34px] items-center rounded-full px-3.5 text-[13px] font-bold tabular-nums transition-colors disabled:opacity-50 ${
-                                profile.isSubscribedToCreator
-                                  ? 'border border-[#1d9bf0]/50 bg-[#1d9bf0]/15 text-[#1d9bf0] hover:bg-[#1d9bf0]/25'
-                                  : 'bg-[#1d9bf0] text-white hover:opacity-90'
-                              }`}
-                            >
-                              {subBusy
-                                ? '...'
-                                : profile.isSubscribedToCreator
-                                  ? 'Subscribed'
-                                  : `Subscribe · ${formatCentsUsd(profile.subscriptionPriceCents)}/mo`}
-                            </button>
-                          )}
                         <button
                           type="button"
                           disabled={followBusy}
                           onClick={() => void handleToggleFollow()}
-                          className={`inline-flex min-h-[34px] items-center rounded-full px-4 text-[13px] font-bold transition-colors disabled:opacity-50 ${
+                          className={`inline-flex min-h-[34px] shrink-0 items-center rounded-full px-4 text-[13px] font-bold transition-colors disabled:opacity-50 ${
                             profile.isFollowing
                               ? 'border border-[#2f3336] bg-black text-[#e7e9ea] hover:border-[#71767b]'
                               : 'bg-[#eff3f4] text-black hover:bg-white'
@@ -473,7 +466,14 @@ export function ProfileView({
                 <h1 className="mt-2.5 text-[20px] leading-tight font-bold tracking-tight text-[#e7e9ea]">
                   {profile.displayName}
                 </h1>
-                <p className="mt-0.5 text-[14px] text-[#71767b]">{profile.handle}</p>
+                <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                  <p className="text-[14px] text-[#71767b]">{profile.handle}</p>
+                  {profile.isOnChainAuthor && (
+                    <span className="inline-flex items-center rounded-md border border-[#2f3336] bg-[#16181c] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[#71767b]">
+                      On-chain
+                    </span>
+                  )}
+                </div>
 
                 {/* Bio */}
                 {profile.bio && (
@@ -534,6 +534,28 @@ export function ProfileView({
                     </span>
                   )}
                 </div>
+
+                {/* Dedicated Subscribe CTA row for creators with subscriptions enabled */}
+                {!profile.isOwnProfile &&
+                  (profile.subscriptionsEnabled || profile.isSubscribedToCreator) &&
+                  onSubscribeCreator && (
+                    <button
+                      type="button"
+                      disabled={subBusy}
+                      onClick={() => void handleSubscriptionAction()}
+                      className={`mt-3 flex min-h-[40px] w-full items-center justify-center rounded-full px-4 text-[14px] font-bold tabular-nums transition-colors disabled:opacity-50 ${
+                        profile.isSubscribedToCreator
+                          ? 'border border-[#1d9bf0]/50 bg-[#1d9bf0]/15 text-[#1d9bf0] hover:bg-[#1d9bf0]/25'
+                          : 'bg-[#1d9bf0] text-white hover:opacity-90'
+                      }`}
+                    >
+                      {subBusy
+                        ? '...'
+                        : profile.isSubscribedToCreator
+                          ? 'Subscribed'
+                          : `Subscribe · ${formatCentsUsd(profile.subscriptionPriceCents)}/mo`}
+                    </button>
+                  )}
 
                 {/* Creator Earnings Card */}
                 {profile.isOwnProfile && session && (
@@ -623,7 +645,11 @@ export function ProfileView({
                 role="tablist"
                 aria-label="Profile sections"
                 className={`sticky top-0 z-10 grid w-full border-y border-[#2f3336] bg-black/95 backdrop-blur-md ${
-                  profile.isOwnProfile ? 'grid-cols-4' : 'grid-cols-3'
+                  profileTabs.length === 4
+                    ? 'grid-cols-4'
+                    : profileTabs.length === 2
+                      ? 'grid-cols-2'
+                      : 'grid-cols-3'
                 }`}
               >
                 {profileTabs.map((tab) => {

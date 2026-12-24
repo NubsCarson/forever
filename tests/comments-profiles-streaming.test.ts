@@ -299,6 +299,14 @@ describe("Comments, On-Chain Profiles & Instant HTTP 206 Video Streaming", () =>
           (r) => r.json() as Promise<ProfileDetailResponse>,
         );
         assert.equal(reloadedHost.profile.followersCount, 1);
+
+        // Re-signing into an existing handle adopts the persisted displayName from profiles.json
+        const sorenResigned = await signInLocalUser(
+          `http://127.0.0.1:${port2}`,
+          "@soren",
+          "Soren Fallback",
+        );
+        assert.equal(sorenResigned.session.displayName, "Soren Studio");
       } finally {
         app2.server.close();
       }

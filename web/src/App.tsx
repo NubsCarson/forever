@@ -407,11 +407,11 @@ export function App() {
     await Promise.all([refreshFeed(), loadAuthenticatedData(created.session)])
   }
 
-  const handleLocalSignIn = async (params: { handle: string; displayName: string }) => {
+  const handleLocalSignIn = async (params: { handle: string; displayName?: string }) => {
     const deviceKey = await getOrCreateDeviceKeypair()
     const created = await createSession({
       handle: params.handle,
-      displayName: params.displayName,
+      ...(params.displayName ? { displayName: params.displayName } : {}),
       dmPublicKeyHex: deviceKey.publicKeyHex,
     })
     await completeSignIn(created)

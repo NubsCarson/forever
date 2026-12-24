@@ -299,7 +299,7 @@ export function BillingSheet({
                           {selected && <Check className="size-3.5 stroke-[2.5]" />}
                         </span>
                         <span className="truncate text-[16px] font-bold text-[#e7e9ea]">
-                          {pack.name}
+                          {pack.name.replace(/Extra Usage/gi, 'Extra Credits')}
                         </span>
                         {pack.popular && (
                           <span className="shrink-0 rounded-full bg-[#1d9bf0]/15 px-2 py-0.5 text-[11px] font-semibold text-[#1d9bf0]">

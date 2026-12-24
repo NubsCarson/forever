@@ -288,6 +288,7 @@ export interface UserProfile {
   postsCount: number;
   isFollowing: boolean;
   isOwnProfile: boolean;
+  isOnChainAuthor?: boolean;
   verifiedPermanent: boolean;
   profileTxSignature: string;
   walletAddress: string;

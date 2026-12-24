@@ -5,8 +5,16 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import type { AuthConfigResponse, BillingUsageResponse, FeedPost } from "../shared/types.js";
+import type {
+  AuthConfigResponse,
+  BillingUsageResponse,
+  FeedPost,
+  FollowToggleResponse,
+  ProfileDetailResponse,
+  TipProfileResponse,
+} from "../shared/types.js";
 import { createApp } from "../server/app.js";
+import { resolveBlockchanImageUrl } from "../server/feed.js";
 import {
   BLOCKCHAN_BOARDS,
   getGlobalFeedTableId,
@@ -466,12 +474,153 @@ describe("Multi-Source IQ Feed Aggregation, Image Proxy & Local Billing Config",
 
       const nonImgRes = await fetch(`${base}/api/watch/image/${sigNote}`);
       assert.equal(nonImgRes.status, 502);
+
+      // 5. On-chain author profiles resolve 200 (non-404) across IQ Feed, SolTube, and BlockChan
+      const iqAuthorRes = await fetch(`${base}/api/profiles/@axo6klwd`, {
+        headers: { Authorization: `Bearer ${user.token}` },
+      });
+      assert.equal(iqAuthorRes.status, 200);
+      const iqAuthor = (await iqAuthorRes.json()) as ProfileDetailResponse;
+      assert.equal(iqAuthor.profile.handle, "@axo6klwd");
+      assert.equal(iqAuthor.profile.isOnChainAuthor, true);
+      assert.equal(
+        iqAuthor.profile.walletAddress,
+        "Axo6KLwdT9ecCMMT3DMQTh67xxoiGdpusJwZdVoGJGLW",
+      );
+      assert.equal(iqAuthor.profile.verifiedPermanent, true);
+      assert.ok(iqAuthor.posts.length >= 4);
+      assert.ok(iqAuthor.mediaPosts.length >= 3);
+
+      const soltubeAuthorRes = await fetch(`${base}/api/profiles/@9xqewvg8`);
+      assert.equal(soltubeAuthorRes.status, 200);
+      const soltubeAuthor = (await soltubeAuthorRes.json()) as ProfileDetailResponse;
+      assert.equal(soltubeAuthor.profile.isOnChainAuthor, true);
+      assert.equal(soltubeAuthor.profile.displayName, "Midnight Orchestra");
+      assert.equal(
+        soltubeAuthor.profile.walletAddress,
+        "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+      );
+      assert.equal(soltubeAuthor.posts.length, 1);
+      assert.equal(soltubeAuthor.mediaPosts.length, 1);
+
+      const blockchanAuthorRes = await fetch(`${base}/api/profiles/@mbe1eg1h`);
+      assert.equal(blockchanAuthorRes.status, 200);
+      const blockchanAuthor = (await blockchanAuthorRes.json()) as ProfileDetailResponse;
+      assert.equal(blockchanAuthor.profile.isOnChainAuthor, true);
+      assert.equal(blockchanAuthor.profile.displayName, "AnonBuilder");
+      assert.equal(blockchanAuthor.posts.length, 1);
+
+      // Following and tipping an on-chain creator works cleanly without 404
+      const followOnChain = await fetch(`${base}/api/profiles/@axo6klwd/follow`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${user.token}` },
+      });
+      assert.equal(followOnChain.status, 200);
+      const followJson = (await followOnChain.json()) as FollowToggleResponse;
+      assert.equal(followJson.isFollowing, true);
+      assert.equal(followJson.followersCount, 1);
+
+      const tipOnChain = await fetch(`${base}/api/profiles/@axo6klwd/tip`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${user.token}`,
+        },
+        body: JSON.stringify({ amountCents: 200, note: "Great archive!" }),
+      });
+      assert.equal(tipOnChain.status, 200);
+      const tipJson = (await tipOnChain.json()) as TipProfileResponse;
+      assert.equal(tipJson.tip.creatorHandle, "@axo6klwd");
+      assert.equal(tipJson.tip.creatorShareCents, 180);
+
+      // Genuinely unknown handles still return 404
+      const unknownAuthorRes = await fetch(`${base}/api/profiles/@not_onchain_anywhere`);
+      assert.equal(unknownAuthorRes.status, 404);
     } finally {
       if (prevGw === undefined) delete process.env.IQ_GATEWAY_URL;
       else process.env.IQ_GATEWAY_URL = prevGw;
       app.server.close();
       mockGateway.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("tightens resolveBlockchanImageUrl to allow only genuine image/media URLs and reject HTML links", () => {
+    const gwBase = "https://gateway.iqlabs.dev";
+    const validSig = makeSig("GoodPic9");
+
+    assert.equal(resolveBlockchanImageUrl(validSig, gwBase), `${gwBase}/img/${validSig}.png`);
+    assert.equal(
+      resolveBlockchanImageUrl("https://example.com/archive/weights.png", gwBase),
+      "https://example.com/archive/weights.png",
+    );
+    assert.equal(
+      resolveBlockchanImageUrl("https://iqlabs.dev/img/coinlogo.webp", gwBase),
+      "https://iqlabs.dev/img/coinlogo.webp",
+    );
+    assert.equal(
+      resolveBlockchanImageUrl("https://i.ibb.co/HD9MbZSN/sample.jpg", gwBase),
+      "https://i.ibb.co/HD9MbZSN/sample.jpg",
+    );
+    assert.equal(
+      resolveBlockchanImageUrl("https://files.catbox.moe/m53mny.jpeg", gwBase),
+      "https://files.catbox.moe/m53mny.jpeg",
+    );
+    assert.equal(
+      resolveBlockchanImageUrl("https://cdn.example.org/anim.gif", gwBase),
+      "https://cdn.example.org/anim.gif",
+    );
+    assert.equal(
+      resolveBlockchanImageUrl("https://cdn.example.org/photo.avif", gwBase),
+      "https://cdn.example.org/photo.avif",
+    );
+    assert.equal(
+      resolveBlockchanImageUrl("https://cdn.example.org/vector.svg", gwBase),
+      "https://cdn.example.org/vector.svg",
+    );
+    assert.equal(
+      resolveBlockchanImageUrl(`https://gateway.iqlabs.dev/img/${validSig}`, gwBase),
+      `https://gateway.iqlabs.dev/img/${validSig}`,
+    );
+    assert.equal(
+      resolveBlockchanImageUrl(`https://gateway.iqlabs.dev/media/${validSig}`, gwBase),
+      `https://gateway.iqlabs.dev/media/${validSig}`,
+    );
+    assert.equal(
+      resolveBlockchanImageUrl("https://arweave.net/txid1234567890", gwBase),
+      "https://arweave.net/txid1234567890",
+    );
+    assert.equal(
+      resolveBlockchanImageUrl("https://irys.xyz/txid1234567890", gwBase),
+      "https://irys.xyz/txid1234567890",
+    );
+    assert.equal(
+      resolveBlockchanImageUrl("https://i.imgur.com/abcdef", gwBase),
+      "https://i.imgur.com/abcdef",
+    );
+    assert.equal(
+      resolveBlockchanImageUrl("https://pbs.twimg.com/media/abc123?format=jpg", gwBase),
+      "https://pbs.twimg.com/media/abc123?format=jpg",
+    );
+
+    // Reject HTML webpage links, defunct extensionless hosts, insecure schemes, and junk
+    for (const rejected of [
+      "https://ibb.co/kVbTs97y",
+      "https://www.ibb.co/kVbTs97y",
+      "https://prompthero.com/prompt/b1da1ca9294",
+      `https://gateway.defunct-host.invalid/img/${validSig}`,
+      "https://example.com/posts/12345",
+      "https://gateway.iqlabs.dev/img/",
+      "http://example.com/insecure.png",
+      "javascript:alert(1)",
+      "not-a-valid-img",
+      "",
+    ]) {
+      assert.equal(
+        resolveBlockchanImageUrl(rejected, gwBase),
+        undefined,
+        `Expected ${rejected} to be rejected`,
+      );
     }
   });
 });

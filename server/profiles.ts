@@ -2,12 +2,14 @@ import path from "node:path";
 import type {
   AuthSessionView,
   CreatorSubscriptionPriceCents,
+  FeedPost,
   FollowToggleResponse,
   ProfileDetailResponse,
   ProfileUpdateRequest,
   StewardAuditEntry,
   UserProfile,
 } from "../shared/types.js";
+import { isValidX25519PubHex } from "../shared/crypto.js";
 import type { AuthService, UserRecord } from "./auth.js";
 import { normalizeHandle } from "./auth.js";
 import { encodeBase58 } from "./base58.js";
@@ -38,9 +40,12 @@ export interface StoredProfileRecord {
   verifiedPermanent: boolean;
   profileTxSignature: string;
   walletAddress: string;
+  dmPublicKeyHex?: string;
   subscriptionsEnabled: boolean;
   subscriptionPriceCents: CreatorSubscriptionPriceCents;
 }
+
+const GENERIC_ONCHAIN_NAMES = new Set(["Anonymous", "On-Chain User", "On-Chain Media"]);
 
 function normalizeSubscriptionPrice(raw: unknown): CreatorSubscriptionPriceCents {
   return typeof raw === "number" &&
@@ -150,6 +155,9 @@ export class ProfileService {
             profileTxSignature:
               typeof rec.profileTxSignature === "string" ? rec.profileTxSignature : "",
             walletAddress: typeof rec.walletAddress === "string" ? rec.walletAddress : "",
+            ...(isValidX25519PubHex(rec.dmPublicKeyHex)
+              ? { dmPublicKeyHex: rec.dmPublicKeyHex.toLowerCase() }
+              : {}),
             subscriptionsEnabled: Boolean(rec.subscriptionsEnabled),
             subscriptionPriceCents: normalizeSubscriptionPrice(rec.subscriptionPriceCents),
           };
@@ -188,17 +196,27 @@ export class ProfileService {
   public ensureProfileForUser(user: UserRecord): StoredProfileRecord {
     const key = user.handle.toLowerCase();
     const walletAddress = this.auth.getEffectiveSolanaAddress(user);
+    const dmPublicKeyHex = this.auth.getEffectiveDmPublicKeyHex(user);
+    const validDmKey = isValidX25519PubHex(dmPublicKeyHex) ? dmPublicKeyHex.toLowerCase() : undefined;
     const existing = this.profilesByHandle.get(key);
     if (existing) {
+      let dirty = false;
       if (walletAddress && existing.walletAddress !== walletAddress) {
         existing.walletAddress = walletAddress;
+        dirty = true;
+      }
+      if (validDmKey && existing.dmPublicKeyHex !== validDmKey) {
+        existing.dmPublicKeyHex = validDmKey;
+        dirty = true;
+      }
+      if (dirty) {
         this.persistToDisk();
       }
-      if (existing.avatarUrl !== undefined) {
-        this.auth.updateUserProfileMeta(user.userId, {
-          avatarUrl: existing.avatarUrl || null,
-        });
-      }
+      this.auth.updateUserProfileMeta(user.userId, {
+        displayName: existing.displayName,
+        avatarHue: existing.avatarHue,
+        ...(existing.avatarUrl !== undefined ? { avatarUrl: existing.avatarUrl || null } : {}),
+      });
       return existing;
     }
 
@@ -214,12 +232,63 @@ export class ProfileService {
       verifiedPermanent: false,
       profileTxSignature: "",
       walletAddress,
+      ...(validDmKey ? { dmPublicKeyHex: validDmKey } : {}),
       subscriptionsEnabled: false,
       subscriptionPriceCents: DEFAULT_SUBSCRIPTION_PRICE_CENTS,
     };
     this.profilesByHandle.set(key, created);
     this.persistToDisk();
     return created;
+  }
+
+  public getPersistedProfile(handleRaw: string): StoredProfileRecord | null {
+    const normalized = normalizeHandle(handleRaw);
+    if (!normalized) return null;
+    return this.profilesByHandle.get(normalized.toLowerCase()) || null;
+  }
+
+  public listPersistedProfiles(): StoredProfileRecord[] {
+    return Array.from(this.profilesByHandle.values());
+  }
+
+  private synthesizeOnChainProfile(
+    handle: string,
+    authorPosts: FeedPost[],
+  ): StoredProfileRecord | null {
+    const livePosts = authorPosts.filter((p) => p.provenance.source === "live-gateway");
+    if (livePosts.length === 0) return null;
+
+    const namedPost = livePosts.find(
+      (p) => p.authorName.trim().length > 0 && !GENERIC_ONCHAIN_NAMES.has(p.authorName.trim()),
+    );
+    const displayName = namedPost?.authorName || livePosts[0].authorName || handle;
+    const sources = Array.from(
+      new Set(livePosts.map((p) => p.sourceLabel).filter((s): s is string => Boolean(s))),
+    );
+    let earliestMs = Date.parse(livePosts[0].createdAt);
+    if (!Number.isFinite(earliestMs)) earliestMs = Date.now();
+    for (const post of livePosts) {
+      const ts = Date.parse(post.createdAt);
+      if (Number.isFinite(ts) && ts < earliestMs) {
+        earliestMs = ts;
+      }
+    }
+
+    return {
+      handle,
+      displayName,
+      bio:
+        sources.length > 0 ? `On-chain creator on ${sources.join(", ")}.` : "On-chain creator.",
+      location: "",
+      website: "",
+      avatarHue: livePosts[0].avatarHue,
+      joinedAt: new Date(earliestMs).toISOString(),
+      verifiedPermanent: true,
+      profileTxSignature: livePosts[0].provenance.txSignature,
+      walletAddress: this.feed.getOnChainAuthorWallet(handle) || "",
+      subscriptionsEnabled: false,
+      subscriptionPriceCents: DEFAULT_SUBSCRIPTION_PRICE_CENTS,
+    };
   }
 
   public resolveProfile(handleRaw: string): StoredProfileRecord | null {
@@ -230,7 +299,18 @@ export class ProfileService {
     if (registeredUser) {
       return this.ensureProfileForUser(registeredUser);
     }
-    return this.profilesByHandle.get(key) || null;
+    const persisted = this.profilesByHandle.get(key);
+    if (persisted) return persisted;
+    return this.synthesizeOnChainProfile(normalized, this.feed.getCachedPostsForAuthor(normalized));
+  }
+
+  public async resolveProfileAsync(handleRaw: string): Promise<StoredProfileRecord | null> {
+    const sync = this.resolveProfile(handleRaw);
+    if (sync) return sync;
+    const normalized = normalizeHandle(handleRaw);
+    if (!normalized) return null;
+    const { posts } = await this.feed.getPostsForProfile(normalized);
+    return this.synthesizeOnChainProfile(normalized, posts);
   }
 
   public getSubscriptionPriceCents(handleRaw: string): CreatorSubscriptionPriceCents {
@@ -264,6 +344,7 @@ export class ProfileService {
     rec: StoredProfileRecord,
     postsCount: number,
     viewer?: UserRecord | null,
+    isOnChainAuthor = false,
   ): UserProfile {
     const key = rec.handle.toLowerCase();
     const viewerLower = viewer ? viewer.handle.toLowerCase() : null;
@@ -283,6 +364,7 @@ export class ProfileService {
       postsCount,
       isFollowing: Boolean(viewerLower && this.followsByFollower.get(viewerLower)?.has(key)),
       isOwnProfile: Boolean(viewerLower && viewerLower === key),
+      ...(isOnChainAuthor ? { isOnChainAuthor: true } : {}),
       verifiedPermanent: rec.verifiedPermanent,
       profileTxSignature: rec.profileTxSignature,
       walletAddress: rec.walletAddress,
@@ -298,17 +380,24 @@ export class ProfileService {
     handleRaw: string,
     viewer?: UserRecord | null,
   ): Promise<ProfileDetailResponse | null> {
-    const rec = this.resolveProfile(handleRaw);
-    if (!rec) return null;
-    const registeredUser = this.auth.getUserByHandle(rec.handle);
+    const normalized = normalizeHandle(handleRaw);
+    if (!normalized) return null;
+    const key = normalized.toLowerCase();
+    const registeredUser = this.auth.getUserByHandle(normalized);
+    const localRec = registeredUser
+      ? this.ensureProfileForUser(registeredUser)
+      : this.profilesByHandle.get(key) || null;
 
     const { posts, exclusivePosts, mediaPosts, likedPosts } = await this.feed.getPostsForProfile(
-      rec.handle,
+      localRec?.handle ?? normalized,
       viewer,
       registeredUser?.userId || null,
     );
 
-    const profile = this.toPublicProfile(rec, posts.length, viewer);
+    const rec = localRec ?? this.synthesizeOnChainProfile(normalized, posts);
+    if (!rec) return null;
+
+    const profile = this.toPublicProfile(rec, posts.length, viewer, !localRec);
     return {
       profile,
       posts,
@@ -441,12 +530,13 @@ export class ProfileService {
     };
   }
 
-  public toggleFollow(
+  public async toggleFollow(
     viewer: UserRecord,
     targetHandleRaw: string,
-  ):
+  ): Promise<
     | ({ ok: true } & FollowToggleResponse)
-    | { ok: false; statusCode: number; error: string } {
+    | { ok: false; statusCode: number; error: string }
+  > {
     const normalized = normalizeHandle(targetHandleRaw);
     if (!normalized) {
       return { ok: false, statusCode: 400, error: "Invalid handle" };
@@ -457,7 +547,7 @@ export class ProfileService {
       return { ok: false, statusCode: 400, error: "You cannot follow your own profile" };
     }
 
-    const rec = this.resolveProfile(normalized);
+    const rec = await this.resolveProfileAsync(normalized);
     if (!rec) {
       return { ok: false, statusCode: 404, error: "Profile not found" };
     }

@@ -129,6 +129,7 @@ export function PostCard({
   const [failedPosterSrc, setFailedPosterSrc] = useState<string | null>(null)
 
   const isLocked = Boolean(post.lockedForViewer)
+  const hasTextContent = Boolean(post.subject?.trim() || post.body?.trim())
   const { videoSrc, posterSrc, photoSrc } = getPostMediaSources(post)
   const showPhoto = Boolean(!isLocked && photoSrc && failedPhotoSrc !== photoSrc)
   const showPoster = Boolean(!isLocked && posterSrc && failedPosterSrc !== posterSrc)
@@ -212,22 +213,24 @@ export function PostCard({
         ) : (
           <>
             {/* Clickable subject + body */}
-            <button
-              type="button"
-              onClick={() => onOpenPost(post.id)}
-              className="mt-1 block w-full text-left focus-visible:rounded-md"
-            >
-              {post.subject && (
-                <p className="mb-1 break-words text-[15px] leading-snug font-bold text-[#e7e9ea]">
-                  {post.subject}
-                </p>
-              )}
-              {post.body && (
-                <p className="whitespace-pre-line break-words text-[15px] leading-[1.42] text-[#e7e9ea]">
-                  {post.body}
-                </p>
-              )}
-            </button>
+            {hasTextContent && (
+              <button
+                type="button"
+                onClick={() => onOpenPost(post.id)}
+                className="mt-1 block w-full text-left focus-visible:rounded-md"
+              >
+                {post.subject && (
+                  <p className="mb-1 break-words text-[15px] leading-snug font-bold text-[#e7e9ea]">
+                    {post.subject}
+                  </p>
+                )}
+                {post.body && (
+                  <p className="whitespace-pre-line break-words text-[15px] leading-[1.42] text-[#e7e9ea]">
+                    {post.body}
+                  </p>
+                )}
+              </button>
+            )}
 
             {/* Inline playable video OR photo attachment */}
             {videoSrc ? (

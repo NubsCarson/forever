@@ -179,6 +179,14 @@ export class WatchService {
   private cachedGatewayBase = "";
   private lastFetchedAt = 0;
   private gatewayReachable = false;
+  private inFlightCatalog: {
+    gatewayBase: string;
+    promise: Promise<{
+      videos: WatchVideo[];
+      source: "live-gateway" | "offline";
+      updatedAt: string;
+    }>;
+  } | null = null;
 
   constructor(options?: { videoDir?: string | null }) {
     this.explicitVideoDir = options?.videoDir;
@@ -479,6 +487,29 @@ export class WatchService {
         updatedAt: new Date(this.lastFetchedAt).toISOString(),
       };
     }
+
+    if (!forceRefresh && this.inFlightCatalog && this.inFlightCatalog.gatewayBase === gatewayBase) {
+      return this.inFlightCatalog.promise;
+    }
+
+    const run = this.fetchWatchCatalogFromGateway(gatewayBase, now);
+    this.inFlightCatalog = { gatewayBase, promise: run };
+    run.finally(() => {
+      if (this.inFlightCatalog?.promise === run) {
+        this.inFlightCatalog = null;
+      }
+    });
+    return run;
+  }
+
+  private async fetchWatchCatalogFromGateway(
+    gatewayBase: string,
+    now: number,
+  ): Promise<{
+    videos: WatchVideo[];
+    source: "live-gateway" | "offline";
+    updatedAt: string;
+  }> {
 
     try {
       const mediaBase = `${gatewayBase}/media`;

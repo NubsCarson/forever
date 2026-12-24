@@ -185,17 +185,51 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
       const chatDiskRaw = fs.readFileSync(chatJsonPath, "utf8");
       assert.equal(chatDiskRaw.includes(canaryP2P), false);
 
-      // 7. Encrypted thread persists across server restart and decrypts cleanly
-      const app2 = createApp({ dataDir: tmpDir, dryRun: true });
+      // 7. Persisted chat peer + encrypted thread resolve across server restart WITHOUT peer signing in
+      // Also seed a legacy profiles.json entry lacking dmPublicKeyHex to prove 200 read + 400 fail-closed send
+      const profilesJsonPath = path.join(tmpDir, "profiles.json");
+      const rawProfiles = JSON.parse(fs.readFileSync(profilesJsonPath, "utf8")) as {
+        profiles: Record<string, Record<string, unknown>>;
+        followsByFollower: Record<string, string[]>;
+      };
+      rawProfiles.profiles["@legacy_peer"] = {
+        handle: "@legacy_peer",
+        displayName: "Legacy Peer",
+        bio: "",
+        location: "",
+        website: "",
+        avatarHue: 42,
+        joinedAt: new Date().toISOString(),
+        verifiedPermanent: false,
+        profileTxSignature: "",
+        walletAddress: "",
+        subscriptionsEnabled: false,
+        subscriptionPriceCents: 499,
+      };
+      fs.writeFileSync(profilesJsonPath, JSON.stringify(rawProfiles, null, 2), "utf8");
+
+      const app2 = createApp({
+        dataDir: tmpDir,
+        dryRun: true,
+        stripeWebhookSecret: TEST_STRIPE_WEBHOOK_SECRET,
+      });
       await new Promise<void>((resolve) => app2.server.listen(0, "127.0.0.1", () => resolve()));
       const port2 = (app2.server.address() as AddressInfo).port;
       const base2 = `http://127.0.0.1:${port2}`;
       try {
-        await signInLocalUser(base2, "@alice_test", "Alice", aliceDevice.publicKeyHex);
+        // Only Bob signs in after restart (Alice has NOT signed in during this process)
         const bobReloaded = await signInLocalUser(base2, "@bob_test", "Bob", bobDevice.publicKeyHex);
-        const reloadedThread = await fetch(`${base2}/api/chat/messages?peer=@alice_test`, {
+        const reloadedRes = await fetch(`${base2}/api/chat/messages?peer=@alice_test`, {
           headers: { Authorization: `Bearer ${bobReloaded.token}` },
-        }).then((r) => r.json() as Promise<{ messages: ChatMessageRecord[] }>);
+        });
+        assert.equal(reloadedRes.status, 200);
+        const reloadedThread = (await reloadedRes.json()) as {
+          peer: { handle: string; dmPublicKeyHex: string; online: boolean };
+          messages: ChatMessageRecord[];
+        };
+        assert.equal(reloadedThread.peer.handle, "@alice_test");
+        assert.equal(reloadedThread.peer.dmPublicKeyHex, aliceDevice.publicKeyHex);
+        assert.equal(reloadedThread.peer.online, false);
         assert.equal(reloadedThread.messages.length, 1);
         const decryptedAfterRestart = await decryptDmEnvelope(
           bobDevice.privateKeySeedHex,
@@ -203,6 +237,56 @@ describe("SolChat-Compatible Fail-Closed E2E DM Crypto", () => {
           reloadedThread.messages[0].envelope,
         );
         assert.equal(decryptedAfterRestart, canaryP2P);
+
+        // Bob can send a real E2E encrypted DM to persisted offline Alice using her persisted X25519 key
+        await creditViaStripeWebhook(base2, {
+          userId: bobReloaded.session.userId,
+          planId: "forever",
+        });
+        const replyText = "CANARY_OFFLINE_PEER_REPLY_9911";
+        const replyEnv = await encryptDmEnvelope(
+          bobDevice.publicKeyHex,
+          reloadedThread.peer.dmPublicKeyHex,
+          replyText,
+        );
+        const replySendRes = await fetch(`${base2}/api/chat/messages`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${bobReloaded.token}`,
+          },
+          body: JSON.stringify({ recipientHandle: "@alice_test", envelope: replyEnv }),
+        });
+        assert.equal(replySendRes.status, 201);
+
+        // When Alice later signs in, Alice decrypts Bob's reply locally
+        const aliceLater = await signInLocalUser(base2, "@alice_test", "Alice", aliceDevice.publicKeyHex);
+        const aliceInbox = (await fetch(`${base2}/api/chat/messages?peer=@bob_test`, {
+          headers: { Authorization: `Bearer ${aliceLater.token}` },
+        }).then((r) => r.json())) as { messages: ChatMessageRecord[] };
+        assert.equal(aliceInbox.messages.length, 2);
+        const aliceDecryptedReply = await decryptDmEnvelope(
+          aliceDevice.privateKeySeedHex,
+          aliceDevice.publicKeyHex,
+          aliceInbox.messages[1].envelope,
+        );
+        assert.equal(aliceDecryptedReply, replyText);
+
+        // Legacy persisted profile without saved dmPublicKeyHex returns 200 on thread read (no 404)
+        // while failing closed with 400 on encrypted send until they sign in
+        const legacyRead = await fetch(`${base2}/api/chat/messages?peer=@legacy_peer`, {
+          headers: { Authorization: `Bearer ${bobReloaded.token}` },
+        });
+        assert.equal(legacyRead.status, 200);
+        const legacySend = await fetch(`${base2}/api/chat/messages`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${bobReloaded.token}`,
+          },
+          body: JSON.stringify({ recipientHandle: "@legacy_peer", envelope: replyEnv }),
+        });
+        assert.equal(legacySend.status, 400);
       } finally {
         app2.server.close();
       }

@@ -9,6 +9,7 @@ import {
   SquarePen,
   X,
 } from 'lucide-react'
+import { isValidX25519PubHex } from '@shared/crypto'
 import type {
   AuthSessionView,
   ChatContact,
@@ -132,6 +133,10 @@ export function ChatTab({
     event.preventDefault()
     const text = draft.trim()
     if (!text) return
+    if (!isValidX25519PubHex(peer.dmPublicKeyHex)) {
+      setError(`${peer.displayName} needs to sign in once before receiving encrypted messages.`)
+      return
+    }
     if (!isSubscribed) {
       onNeedSubscribe()
       return
@@ -347,7 +352,9 @@ export function ChatTab({
     </section>
   )
 
-  const renderThread = (conv: ChatConversationSummary, mobileFullScreen: boolean) => (
+  const renderThread = (conv: ChatConversationSummary, mobileFullScreen: boolean) => {
+    const peerHasEncryptionKey = isValidX25519PubHex(conv.peer.dmPublicKeyHex)
+    return (
     <section
       aria-label={`Conversation with ${conv.peer.displayName}`}
       data-chat-fullscreen={mobileFullScreen ? 'true' : undefined}
@@ -504,14 +511,19 @@ export function ChatTab({
             id={messageInputId}
             type="text"
             value={draft}
+            disabled={!peerHasEncryptionKey}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Start a message"
+            placeholder={
+              peerHasEncryptionKey
+                ? 'Start a message'
+                : `${conv.peer.displayName} needs to sign in once to receive messages`
+            }
             autoComplete="off"
-            className="min-h-[40px] min-w-0 flex-1 rounded-full border border-[#2f3336] bg-[#16181c] px-4 text-[15px] text-[#e7e9ea] placeholder:text-[#71767b] focus:border-[#1d9bf0] focus:outline-none"
+            className="min-h-[40px] min-w-0 flex-1 rounded-full border border-[#2f3336] bg-[#16181c] px-4 text-[15px] text-[#e7e9ea] placeholder:text-[#71767b] focus:border-[#1d9bf0] focus:outline-none disabled:opacity-55"
           />
           <button
             type="submit"
-            disabled={sending || draft.trim().length === 0}
+            disabled={sending || draft.trim().length === 0 || !peerHasEncryptionKey}
             aria-label="Send message"
             className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[#1d9bf0] text-white transition-opacity hover:opacity-90 disabled:opacity-35"
           >
@@ -520,7 +532,8 @@ export function ChatTab({
         </div>
       </form>
     </section>
-  )
+    )
+  }
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-black @[44rem]:flex-row @[44rem]:divide-x @[44rem]:divide-[#2f3336]">

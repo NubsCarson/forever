@@ -12,6 +12,7 @@ import { isValidX25519PubHex, validateEncryptedDmEnvelope } from "../shared/cryp
 import type { AuthService, UserRecord } from "./auth.js";
 import { normalizeHandle } from "./auth.js";
 import { BillingEngine } from "./billing.js";
+import type { ProfileService, StoredProfileRecord } from "./profiles.js";
 import { IQ_CODE_IN_PROGRAM_ID, StewardPolicyEngine } from "./steward.js";
 import { readJsonFile, sha256Hex, writeJsonFileAtomic } from "./storage.js";
 
@@ -30,6 +31,7 @@ export class ChatService {
   private readonly auth: AuthService;
   private readonly billing: BillingEngine;
   private readonly steward: StewardPolicyEngine;
+  private readonly profiles: ProfileService;
   private readonly dataFilePath: string | null;
   private readonly messagesByThread = new Map<string, ChatMessageRecord[]>();
 
@@ -37,11 +39,13 @@ export class ChatService {
     auth: AuthService,
     billing: BillingEngine,
     steward: StewardPolicyEngine,
+    profiles: ProfileService,
     dataDir?: string,
   ) {
     this.auth = auth;
     this.billing = billing;
     this.steward = steward;
+    this.profiles = profiles;
     this.dataFilePath = dataDir ? path.join(dataDir, "chat.json") : null;
     this.loadFromDisk();
   }
@@ -67,10 +71,11 @@ export class ChatService {
   private toContact(user: UserRecord): ChatContact | null {
     const pubHex = this.auth.getEffectiveDmPublicKeyHex(user);
     if (!isValidX25519PubHex(pubHex)) return null;
+    const stored = this.profiles.getPersistedProfile(user.handle);
     return {
       handle: user.handle,
       displayName: user.displayName,
-      bio: "Forever member",
+      bio: stored?.bio || "Forever member",
       avatarHue: user.avatarHue,
       ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
       dmPublicKeyHex: pubHex,
@@ -78,15 +83,41 @@ export class ChatService {
     };
   }
 
+  private toContactFromProfile(rec: StoredProfileRecord): ChatContact {
+    return {
+      handle: rec.handle,
+      displayName: rec.displayName,
+      bio: rec.bio || "Forever member",
+      avatarHue: rec.avatarHue,
+      ...(rec.avatarUrl ? { avatarUrl: rec.avatarUrl } : {}),
+      dmPublicKeyHex: isValidX25519PubHex(rec.dmPublicKeyHex)
+        ? rec.dmPublicKeyHex.toLowerCase()
+        : "",
+      online: false,
+    };
+  }
+
   public listDirectory(query = "", excludeHandle?: string): ChatContact[] {
     const q = query.trim().toLowerCase();
     const excludeLower = excludeHandle?.toLowerCase();
+    const seen = new Set<string>();
     const out: ChatContact[] = [];
 
     for (const user of this.auth.listUsers()) {
-      if (excludeLower && user.handle.toLowerCase() === excludeLower) continue;
+      const lower = user.handle.toLowerCase();
+      if (excludeLower && lower === excludeLower) continue;
       const contact = this.toContact(user);
-      if (contact) out.push(contact);
+      if (contact) {
+        seen.add(lower);
+        out.push(contact);
+      }
+    }
+
+    for (const stored of this.profiles.listPersistedProfiles()) {
+      const lower = stored.handle.toLowerCase();
+      if ((excludeLower && lower === excludeLower) || seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(this.toContactFromProfile(stored));
     }
 
     if (!q) return out;
@@ -102,7 +133,12 @@ export class ChatService {
     const normalized = normalizeHandle(handleRaw);
     if (!normalized) return null;
     const user = this.auth.getUserByHandle(normalized);
-    return user ? this.toContact(user) : null;
+    if (user) {
+      const activeContact = this.toContact(user);
+      if (activeContact) return activeContact;
+    }
+    const stored = this.profiles.getPersistedProfile(normalized);
+    return stored ? this.toContactFromProfile(stored) : null;
   }
 
   public getChatOverview(user: UserRecord): {

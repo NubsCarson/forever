@@ -11,6 +11,7 @@ import type {
 } from "../shared/types.js";
 import type { UserRecord } from "./auth.js";
 import { normalizeHandle } from "./auth.js";
+import { isValidSolanaPubkey } from "./base58.js";
 import { BillingEngine } from "./billing.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
 import { readJsonFile, sha256Hex, stripDashes, writeJsonFileAtomic } from "./storage.js";
@@ -38,27 +39,65 @@ const VALID_TAGS: FeedTag[] = ["Community", "Music", "Video", "Photo", "Note"];
 const DEFAULT_SUBSCRIPTION_PRICE_CENTS = 499;
 const MAX_LIVE_ONCHAIN_POSTS = 120;
 const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,128}$/;
+const DIRECT_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif|svg)$/i;
+const IQ_GATEWAY_MEDIA_PATH_RE = /^\/(img|media)\/[^/]+/i;
+const HTML_VIEWER_HOSTS = new Set(["ibb.co", "www.ibb.co", "prompthero.com", "www.prompthero.com"]);
+const EXTENSIONLESS_IMAGE_HOSTS = new Set([
+  "arweave.net",
+  "gateway.irys.xyz",
+  "irys.xyz",
+  "i.imgur.com",
+  "i.ibb.co",
+  "pbs.twimg.com",
+]);
 
 function isValidBase58Signature(value: string): boolean {
   return BASE58_SIG_RE.test(value.trim());
 }
 
-function resolveBlockchanImageUrl(rawImg: unknown, gatewayBase: string): string | undefined {
+export function resolveBlockchanImageUrl(rawImg: unknown, gatewayBase: string): string | undefined {
   if (typeof rawImg !== "string") return undefined;
   const trimmed = rawImg.trim();
   if (!trimmed) return undefined;
   if (isValidBase58Signature(trimmed)) {
     return `${gatewayBase}/img/${encodeURIComponent(trimmed)}.png`;
   }
-  if (trimmed.startsWith("https://")) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === "https:" && parsed.hostname.length > 0) {
-        return parsed.toString();
-      }
-    } catch {
+  if (!trimmed.startsWith("https://")) return undefined;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || parsed.hostname.length === 0) {
       return undefined;
     }
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname;
+    if (HTML_VIEWER_HOSTS.has(host)) {
+      return undefined;
+    }
+
+    let configuredGatewayHost = "";
+    try {
+      configuredGatewayHost = new URL(gatewayBase).hostname.toLowerCase();
+    } catch {
+      // ignore invalid gatewayBase
+    }
+
+    if (
+      (host === "gateway.iqlabs.dev" || (configuredGatewayHost && host === configuredGatewayHost)) &&
+      IQ_GATEWAY_MEDIA_PATH_RE.test(pathname)
+    ) {
+      return parsed.toString();
+    }
+
+    if (DIRECT_IMAGE_EXT_RE.test(pathname)) {
+      return parsed.toString();
+    }
+
+    if ((EXTENSIONLESS_IMAGE_HOSTS.has(host) || host.endsWith(".arweave.net")) && pathname.length > 1) {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
   }
   return undefined;
 }
@@ -332,6 +371,16 @@ export class FeedService {
   private cachedSocialGatewayBase = "";
   private lastSocialFetchedAt = 0;
   private gatewayReachable = false;
+  private lastLiveOnChainPosts: FeedPost[] = [];
+  private readonly onChainWalletByHandle = new Map<string, string>();
+  private inFlightSocialFetch: {
+    gatewayBase: string;
+    promise: Promise<{
+      posts: FeedPost[];
+      source: "live-gateway" | "offline";
+      updatedAt: string;
+    }>;
+  } | null = null;
 
   constructor(
     watchService: WatchService,
@@ -418,6 +467,27 @@ export class FeedService {
     return this.gatewayReachable;
   }
 
+  public getOnChainAuthorWallet(handleRaw: string): string | null {
+    const normalized = normalizeHandle(handleRaw);
+    if (!normalized) return null;
+    return this.onChainWalletByHandle.get(normalized.toLowerCase()) || null;
+  }
+
+  public getCachedPostsForAuthor(handleRaw: string): FeedPost[] {
+    const normalized = normalizeHandle(handleRaw);
+    if (!normalized) return [];
+    const targetLower = normalized.toLowerCase();
+    return this.lastLiveOnChainPosts.filter((p) => p.authorHandle.toLowerCase() === targetLower);
+  }
+
+  private recordOnChainWallet(handle: string, rawAddress: unknown): void {
+    if (typeof rawAddress !== "string") return;
+    const addr = rawAddress.trim();
+    if (isValidSolanaPubkey(addr)) {
+      this.onChainWalletByHandle.set(handle.toLowerCase(), addr);
+    }
+  }
+
   private async fetchOnChainSocialPosts(forceRefresh = false): Promise<{
     posts: FeedPost[];
     source: "live-gateway" | "offline";
@@ -439,42 +509,68 @@ export class FeedService {
       };
     }
 
-    const [globalRows, ...boardRowLists] = await Promise.all([
-      fetchGatewayTableRows(gatewayBase, getGlobalFeedTableId(), 60),
-      ...BLOCKCHAN_BOARDS.map((board) => fetchGatewayTableRows(gatewayBase, board.tableId, 25)),
-    ]);
-
-    const anyReachable = globalRows !== null || boardRowLists.some((rows) => rows !== null);
-    const posts: FeedPost[] = [];
-
-    for (let i = 0; i < BLOCKCHAN_BOARDS.length; i += 1) {
-      const board = BLOCKCHAN_BOARDS[i];
-      const rows = boardRowLists[i];
-      if (!rows) continue;
-      for (const row of rows) {
-        const parsed = parseBlockchanRow(row, board.label, gatewayBase);
-        if (parsed) posts.push(parsed);
-      }
+    if (
+      !forceRefresh &&
+      this.inFlightSocialFetch &&
+      this.inFlightSocialFetch.gatewayBase === gatewayBase
+    ) {
+      return this.inFlightSocialFetch.promise;
     }
 
-    if (globalRows) {
-      for (const row of globalRows) {
-        const parsed = parseGlobalFeedRow(row, gatewayBase);
-        if (parsed) posts.push(parsed);
+    const run = (async () => {
+      const [globalRows, ...boardRowLists] = await Promise.all([
+        fetchGatewayTableRows(gatewayBase, getGlobalFeedTableId(), 60),
+        ...BLOCKCHAN_BOARDS.map((board) => fetchGatewayTableRows(gatewayBase, board.tableId, 25)),
+      ]);
+
+      const anyReachable = globalRows !== null || boardRowLists.some((rows) => rows !== null);
+      const posts: FeedPost[] = [];
+
+      for (let i = 0; i < BLOCKCHAN_BOARDS.length; i += 1) {
+        const board = BLOCKCHAN_BOARDS[i];
+        const rows = boardRowLists[i];
+        if (!rows) continue;
+        for (const row of rows) {
+          const parsed = parseBlockchanRow(row, board.label, gatewayBase);
+          if (parsed) {
+            this.recordOnChainWallet(parsed.authorHandle, row.__signer);
+            posts.push(parsed);
+          }
+        }
       }
-    }
 
-    this.cachedSocialPosts = posts;
-    this.cachedSocialSource = anyReachable ? "live-gateway" : "offline";
-    this.cachedSocialGatewayBase = gatewayBase;
-    this.lastSocialFetchedAt = now;
-    this.gatewayReachable = anyReachable;
+      if (globalRows) {
+        for (const row of globalRows) {
+          const parsed = parseGlobalFeedRow(row, gatewayBase);
+          if (parsed) {
+            const addr =
+              typeof row.who === "string" && row.who.trim().length > 0 ? row.who : row.__signer;
+            this.recordOnChainWallet(parsed.authorHandle, addr);
+            posts.push(parsed);
+          }
+        }
+      }
 
-    return {
-      posts,
-      source: this.cachedSocialSource,
-      updatedAt: new Date(now).toISOString(),
-    };
+      this.cachedSocialPosts = posts;
+      this.cachedSocialSource = anyReachable ? "live-gateway" : "offline";
+      this.cachedSocialGatewayBase = gatewayBase;
+      this.lastSocialFetchedAt = now;
+      this.gatewayReachable = anyReachable;
+
+      return {
+        posts,
+        source: this.cachedSocialSource,
+        updatedAt: new Date(now).toISOString(),
+      };
+    })();
+
+    this.inFlightSocialFetch = { gatewayBase, promise: run };
+    run.finally(() => {
+      if (this.inFlightSocialFetch?.promise === run) {
+        this.inFlightSocialFetch = null;
+      }
+    });
+    return run;
   }
 
   private buildLiveVideoPost(video: WatchVideo): FeedPost {
@@ -482,6 +578,7 @@ export class FeedService {
     const signerShort = video.signerAddress
       ? `@${video.signerAddress.slice(0, 8).toLowerCase()}`
       : "@onchain";
+    this.recordOnChainWallet(signerShort, video.signerAddress);
     const authorName =
       video.artist && video.artist !== "On-Chain Media"
         ? video.artist
@@ -575,6 +672,7 @@ export class FeedService {
       (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0),
     );
     const livePosts = dedupedOnChain.slice(0, MAX_LIVE_ONCHAIN_POSTS);
+    this.lastLiveOnChainPosts = livePosts;
 
     const combined = [...this.localPosts, ...livePosts];
     combined.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));

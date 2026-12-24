@@ -34,7 +34,7 @@ export const STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300;
 export const SUBSCRIPTION_REQUIRED_MESSAGE =
   "Active monthly pass required. Subscribe via Stripe Checkout to start saving permanently.";
 export const PLAN_LIMIT_REACHED_MESSAGE =
-  "Monthly usage reached 100%. Add Extra Usage credits or upgrade your monthly plan to keep going.";
+  "Monthly usage reached 100%. Add Extra Credits or upgrade your monthly plan to keep going.";
 
 export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
   {
@@ -103,7 +103,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
 export const EXTRA_CREDIT_PACKS: ExtraCreditPack[] = [
   {
     id: "credits_5",
-    name: "+$5 Extra Usage",
+    name: "+$5 Extra Credits",
     amountUsd: 5,
     amountCents: 500,
     priceDisplay: "$5",
@@ -111,7 +111,7 @@ export const EXTRA_CREDIT_PACKS: ExtraCreditPack[] = [
   },
   {
     id: "credits_10",
-    name: "+$10 Extra Usage",
+    name: "+$10 Extra Credits",
     amountUsd: 10,
     amountCents: 1000,
     priceDisplay: "$10",
@@ -120,7 +120,7 @@ export const EXTRA_CREDIT_PACKS: ExtraCreditPack[] = [
   },
   {
     id: "credits_25",
-    name: "+$25 Extra Usage",
+    name: "+$25 Extra Credits",
     amountUsd: 25,
     amountCents: 2500,
     priceDisplay: "$25",
@@ -320,7 +320,7 @@ export class BillingEngine {
         overageCentsPerSave: OVERAGE_CENTS_PER_SAVE,
         overageCentsPerMb: OVERAGE_CENTS_PER_MB,
         prepaidOnly: true,
-        note: "100% prepaid monthly subscriptions and Extra Usage packs calibrated for positive margin at 100% utilization.",
+        note: "100% prepaid monthly subscriptions and Extra Credits packs calibrated for positive margin at 100% utilization.",
       },
     };
   }
@@ -419,7 +419,7 @@ export class BillingEngine {
       dmsLimit: plan.dmLimitPerMonth,
       statusLabel: planLimitReached
         ? usingExtraCredits
-          ? `Monthly usage at 100%, drawing from ${extraCreditsDisplay} extra usage`
+          ? `Monthly usage at 100%, drawing from ${extraCreditsDisplay} Extra Credits`
           : "Monthly usage reached 100%"
         : `${usagePercent}% of monthly allowance used`,
       mediaStatusLabel: `${formatBytesCompact(mediaBytesRemaining)} of ${plan.mediaLabel} left`,
@@ -517,7 +517,7 @@ export class BillingEngine {
     if (exceedsMonthly) {
       const overageCents = computeOverageCents(savesCost, mediaBytesCost);
       if (!active.autoUseExtraCredits || active.extraCreditsCents < overageCents) {
-        throw new Error("Fail-closed: insufficient prepaid Extra Usage credits");
+        throw new Error("Fail-closed: insufficient prepaid Extra Credits");
       }
       active.extraCreditsCents = Math.max(0, active.extraCreditsCents - overageCents);
       active.extraCreditsUsedCents += overageCents;
@@ -571,7 +571,7 @@ export class BillingEngine {
       return {
         ok: false,
         statusCode: 402,
-        error: "Extra Usage debit amount must be a positive whole number of cents.",
+        error: "Extra Credits debit amount must be a positive whole number of cents.",
         requiredCents,
         availableCents,
       };
@@ -581,7 +581,7 @@ export class BillingEngine {
       return {
         ok: false,
         statusCode: 402,
-        error: `Insufficient Extra Usage balance (${formatUsdCents(availableCents)} available, ${formatUsdCents(amountCents)} required). Top up Extra Usage to continue.`,
+        error: `Insufficient Extra Credits balance (${formatUsdCents(availableCents)} available, ${formatUsdCents(amountCents)} required). Add Extra Credits to continue.`,
         requiredCents: amountCents,
         availableCents,
       };

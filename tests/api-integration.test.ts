@@ -166,11 +166,11 @@ describe("Forever Mobile Backend End-to-End API Integration", () => {
       );
       assert.equal(plansRes.plans.some((p) => (p.id as string) === "free"), false);
       assert.deepEqual(
-        plansRes.creditPacks.map((c) => [c.id, c.amountUsd, c.amountCents, c.priceDisplay]),
+        plansRes.creditPacks.map((c) => [c.id, c.name, c.amountUsd, c.amountCents, c.priceDisplay]),
         [
-          ["credits_5", 5, 500, "$5"],
-          ["credits_10", 10, 1000, "$10"],
-          ["credits_25", 25, 2500, "$25"],
+          ["credits_5", "+$5 Extra Credits", 5, 500, "$5"],
+          ["credits_10", "+$10 Extra Credits", 10, 1000, "$10"],
+          ["credits_25", "+$25 Extra Credits", 25, 2500, "$25"],
         ],
       );
 
