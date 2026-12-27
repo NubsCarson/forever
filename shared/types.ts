@@ -26,6 +26,7 @@ export interface AuthSessionView {
   planId: PlanId | null;
   subscriptionStatus: SubscriptionStatus;
   isSubscribed: boolean;
+  acceptedTermsAt?: string;
   createdAt: string;
 }
 
@@ -297,6 +298,7 @@ export interface UserProfile {
   subscribersCount: number;
   isSubscribedToCreator: boolean;
   subscriptionExpiresAt?: string | null;
+  acceptedTermsAt?: string;
 }
 
 export interface ProfileUpdateRequest {
@@ -467,4 +469,24 @@ export interface CreatorEarningsClaimResponse {
   claimedCents: number;
   earnings: CreatorEarningsResponse;
   usage: BillingUsageResponse;
+}
+
+export type ReportTargetType = "post" | "user";
+
+export type ReportReason = "spam" | "harassment" | "illegal" | "impersonation" | "other";
+
+export interface ModerationReport {
+  id: string;
+  reporterHandle: string;
+  targetType: ReportTargetType;
+  targetId: string;
+  reason: ReportReason;
+  details?: string;
+  createdAt: string;
+}
+
+export interface HiddenPostRecord {
+  postId: string;
+  reason?: string;
+  hiddenAt: string;
 }

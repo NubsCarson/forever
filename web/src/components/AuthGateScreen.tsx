@@ -1,11 +1,21 @@
 import { useId, useState, type FormEvent } from 'react'
 import type { AuthConfigResponse } from '@/lib/types'
 import { ForeverBrandMark } from './Icons'
+import { TermsSheet } from './TermsSheet'
 
 interface AuthGateScreenProps {
   authConfig: AuthConfigResponse | null
-  onLocalSignIn: (params: { handle: string; displayName?: string }) => Promise<void>
-  onPrivySignIn: (params: { token: string; handle?: string; displayName?: string }) => Promise<void>
+  onLocalSignIn: (params: {
+    handle: string
+    displayName?: string
+    acceptedTerms: boolean
+  }) => Promise<void>
+  onPrivySignIn: (params: {
+    token: string
+    handle?: string
+    displayName?: string
+    acceptedTerms: boolean
+  }) => Promise<void>
 }
 
 function sanitizeHandleInput(value: string): string {
@@ -19,9 +29,12 @@ export function AuthGateScreen({
 }: AuthGateScreenProps) {
   const handleInputId = useId()
   const privyTokenId = useId()
+  const termsCheckboxId = useId()
   const [handleInput, setHandleInput] = useState('')
   const [privyToken, setPrivyToken] = useState('')
   const [useHandleFlow, setUseHandleFlow] = useState(false)
+  const [acceptedTerms, setAcceptedTerms] = useState(false)
+  const [termsOpen, setTermsOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -31,6 +44,11 @@ export function AuthGateScreen({
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
     setError(null)
+
+    if (!acceptedTerms) {
+      setError('Accept the Terms & Community Guidelines to continue.')
+      return
+    }
 
     if (privyMode) {
       const token = privyToken.trim()
@@ -43,6 +61,7 @@ export function AuthGateScreen({
         await onPrivySignIn({
           token,
           ...(cleanHandle ? { handle: `@${cleanHandle.toLowerCase()}` } : {}),
+          acceptedTerms: true,
         })
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Sign in failed. Please try again.')
@@ -61,6 +80,7 @@ export function AuthGateScreen({
     try {
       await onLocalSignIn({
         handle: `@${cleanHandle.toLowerCase()}`,
+        acceptedTerms: true,
       })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign in did not complete. Please try again.')
@@ -129,6 +149,36 @@ export function AuthGateScreen({
             </div>
           )}
 
+          <label
+            htmlFor={termsCheckboxId}
+            className="flex cursor-pointer items-start gap-2.5 pt-0.5 text-left text-[13px] leading-snug text-[#71767b]"
+          >
+            <input
+              id={termsCheckboxId}
+              type="checkbox"
+              checked={acceptedTerms}
+              onChange={(e) => {
+                setAcceptedTerms(e.target.checked)
+                if (e.target.checked) setError(null)
+              }}
+              className="mt-0.5 size-4 shrink-0 rounded border-[#2f3336] bg-black accent-[#1d9bf0]"
+            />
+            <span>
+              I agree to the{' '}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault()
+                  setTermsOpen(true)
+                }}
+                className="font-semibold text-[#1d9bf0] hover:underline"
+              >
+                Terms & Community Guidelines
+              </button>
+              , including zero tolerance for abusive or objectionable content.
+            </span>
+          </label>
+
           {error && (
             <p role="alert" className="text-[13px] font-medium text-[#f4212e]">
               {error}
@@ -137,7 +187,7 @@ export function AuthGateScreen({
 
           <button
             type="submit"
-            disabled={busy || (!privyMode && cleanHandle.length < 2)}
+            disabled={busy || !acceptedTerms || (!privyMode && cleanHandle.length < 2)}
             className="mt-1 inline-flex min-h-[48px] w-full items-center justify-center rounded-full bg-[#eff3f4] px-5 text-[15px] font-bold text-black transition-opacity hover:bg-white active:scale-[0.99] disabled:opacity-40"
           >
             <span>
@@ -159,6 +209,15 @@ export function AuthGateScreen({
           )}
         </form>
       </div>
+
+      <TermsSheet
+        open={termsOpen}
+        onOpenChange={setTermsOpen}
+        onAccept={() => {
+          setAcceptedTerms(true)
+          setError(null)
+        }}
+      />
     </section>
   )
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, X } from 'lucide-react'
+import { Capacitor } from '@capacitor/core'
+import { Check, ExternalLink, X } from 'lucide-react'
 import type {
   CreditPackId,
   ExtraCreditPack,
@@ -62,6 +63,7 @@ export function BillingSheet({
   const activePlan = plans.find((p) => p.id === selectedPlanId) ?? plans[0] ?? null
   const activePack = creditPacks.find((p) => p.id === selectedPackId) ?? creditPacks[0] ?? null
   const canPurchase = billingEnabled || localBillingEnabled
+  const usesExternalBrowserCheckout = billingEnabled && Capacitor.isNativePlatform()
 
   const handleAction = async () => {
     if (!canPurchase || submitting) return
@@ -331,14 +333,24 @@ export function BillingSheet({
           style={{ paddingBottom: 'max(0.875rem, env(safe-area-inset-bottom, 0px))' }}
         >
           {canPurchase ? (
-            <button
-              type="button"
-              disabled={submitting || !activePriceDisplay}
-              onClick={() => void handleAction()}
-              className="inline-flex min-h-[48px] w-full items-center justify-center rounded-full bg-[#eff3f4] px-5 text-[15px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-40"
-            >
-              {ctaLabel}
-            </button>
+            <div className="flex flex-col gap-2">
+              {usesExternalBrowserCheckout && (
+                <p className="text-center text-[12px] text-[#71767b]">
+                  Secure Stripe checkout opens in your external browser.
+                </p>
+              )}
+              <button
+                type="button"
+                disabled={submitting || !activePriceDisplay}
+                onClick={() => void handleAction()}
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-[#eff3f4] px-5 text-[15px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-40"
+              >
+                <span>{ctaLabel}</span>
+                {usesExternalBrowserCheckout && !submitting && (
+                  <ExternalLink className="size-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           ) : (
             <p
               role="status"

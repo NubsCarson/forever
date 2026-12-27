@@ -7,6 +7,7 @@ import {
   Lock,
   MapPin,
   MessageCircle,
+  MoreHorizontal,
   Settings,
 } from 'lucide-react'
 import {
@@ -49,6 +50,8 @@ interface ProfileViewProps {
   onShowToast?: (message: string) => void
   onLike: (postId: string) => Promise<void>
   onShare: (post: FeedPostView) => void
+  onOpenPostMenu?: (post: FeedPostView) => void
+  onOpenProfileMenu?: (profile: UserProfile) => void
 }
 
 function formatJoinedDate(iso: string): string {
@@ -81,6 +84,8 @@ export function ProfileView({
   onShowToast,
   onLike,
   onShare,
+  onOpenPostMenu,
+  onOpenProfileMenu,
 }: ProfileViewProps) {
   const [detail, setDetail] = useState<ProfileDetailResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -326,7 +331,7 @@ export function ProfileView({
               </h2>
             </div>
 
-            {profile?.isOwnProfile && (
+            {profile?.isOwnProfile ? (
               <button
                 type="button"
                 onClick={onOpenSettings}
@@ -335,7 +340,16 @@ export function ProfileView({
               >
                 <Settings className="size-[18px]" aria-hidden="true" />
               </button>
-            )}
+            ) : profile && onOpenProfileMenu ? (
+              <button
+                type="button"
+                onClick={() => onOpenProfileMenu(profile)}
+                aria-label={`More options for ${profile.handle}`}
+                className="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-[#e7e9ea] transition-colors hover:bg-[#16181c]"
+              >
+                <MoreHorizontal className="size-5" aria-hidden="true" />
+              </button>
+            ) : null}
           </div>
         </header>
       )}
@@ -711,6 +725,7 @@ export function ProfileView({
                         onOpenProfile={onOpenProfile}
                         onLike={handleLikeInProfile}
                         onShare={onShare}
+                        onOpenMenu={onOpenPostMenu}
                         onSubscribeCreator={
                           onSubscribeCreator ? handleSubscribeFromPostCard : undefined
                         }

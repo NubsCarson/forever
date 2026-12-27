@@ -283,8 +283,8 @@ describe("Installable Mobile PWA Assets, Clean-Clone Boot & Repo Hygiene", () =>
       assert.equal(htmlRes.status, 200);
       assert.equal(htmlRes.headers.get("cache-control"), "no-cache");
       const html = await htmlRes.text();
-      assert.match(html, /rel="manifest"\s+href="\/manifest\.webmanifest"/);
-      assert.match(html, /rel="apple-touch-icon"\s+href="\/apple-touch-icon\.png"/);
+      assert.match(html, /rel="manifest"\s+href="\.?\/manifest\.webmanifest"/);
+      assert.match(html, /rel="apple-touch-icon"\s+href="\.?\/apple-touch-icon\.png"/);
       assert.match(html, /name="apple-mobile-web-app-capable"\s+content="yes"/);
       assert.match(html, /name="theme-color"\s+content="#000000"/);
 

@@ -1,0 +1,67 @@
+---
+version: "2.0"
+
+services:
+  forever-api:
+    image: ghcr.io/<YOUR_ORG>/forever-api:latest
+    expose:
+      - port: 4186
+        as: 80
+        to:
+          - global: true
+        accept:
+          - <YOUR_API_DOMAIN>
+    env:
+      - NODE_ENV=production
+      - HOST=0.0.0.0
+      - PORT=4186
+      - FOREVER_DRY_RUN=false
+      - FOREVER_ALLOW_LOCAL_TEST_BILLING=false
+      - FOREVER_WRITE_RPM=90
+      - FOREVER_CORS_ORIGINS=https://forever.sol.site
+      - FOREVER_ADMIN_TOKEN=<YOUR_FOREVER_ADMIN_TOKEN>
+      - STEWARD_VAULT_SECRET=<YOUR_STEWARD_VAULT_SECRET>
+      - STRIPE_SECRET_KEY=<YOUR_STRIPE_SECRET_KEY>
+      - STRIPE_WEBHOOK_SECRET=<YOUR_STRIPE_WEBHOOK_SECRET>
+      - PRIVY_APP_ID=<YOUR_PRIVY_APP_ID>
+      - PRIVY_APP_SECRET=<YOUR_PRIVY_APP_SECRET>
+      - SOLANA_RPC_URL=<YOUR_SOLANA_RPC_URL>
+      - IQLABS_SENDER_URL=<YOUR_IQLABS_SENDER_URL>
+      - FOREVER_SPONSOR_SECRET_KEY=<YOUR_SPONSOR_SECRET_KEY>
+      - IQ_GATEWAY_URL=https://gateway.iqlabs.dev
+      - IQ_GLOBAL_FEED_TABLE_ID=3p1BeC2h2YeR51n4yGp4shv21P6QQ6q6phev2JDN54gA
+      - IQ_SOLTUBE_TABLE_ID=DUBycn9gVgKcptCKSWmVAUjBRuaVW9T5h8ja6ZsAouXz
+      - IQ_BLOCKCHAN_TABLE_ID=H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4
+    params:
+      storage:
+        data:
+          mount: /app/data
+          readOnly: false
+
+profiles:
+  compute:
+    forever-api:
+      resources:
+        cpu:
+          units: 1.0
+        memory:
+          size: 1Gi
+        storage:
+          - size: 512Mi
+          - name: data
+            size: 10Gi
+            attributes:
+              persistent: true
+              class: beta3
+  placement:
+    dcloud:
+      pricing:
+        forever-api:
+          denom: uakt
+          amount: 10000
+
+deployment:
+  forever-api:
+    dcloud:
+      profile: forever-api
+      count: 1

@@ -15,6 +15,47 @@ export function initNativeStatusBar(): void {
   void StatusBar.setBackgroundColor({ color: '#000000' }).catch(() => {})
 }
 
+export function openExternalUrl(url: string): boolean {
+  const trimmed = url.trim()
+  if (!/^https?:\/\//i.test(trimmed)) return false
+
+  if (Capacitor.isNativePlatform()) {
+    const opened = window.open(trimmed, '_blank', 'noopener,noreferrer')
+    if (!opened) {
+      const link = document.createElement('a')
+      link.href = trimmed
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.click()
+    }
+    return true
+  }
+
+  window.location.assign(trimmed)
+  return true
+}
+
+export function registerNativeResumeHandler(onResume: () => void): () => void {
+  if (!Capacitor.isNativePlatform()) return () => {}
+  let disposed = false
+  let removeListener: (() => Promise<void>) | null = null
+
+  void CapApp.addListener('appStateChange', ({ isActive }) => {
+    if (isActive) onResume()
+  }).then((handle) => {
+    if (disposed) {
+      void handle.remove()
+      return
+    }
+    removeListener = () => handle.remove()
+  })
+
+  return () => {
+    disposed = true
+    if (removeListener) void removeListener()
+  }
+}
+
 export function registerNativeBackHandler(onBack: () => boolean): () => void {
   if (!Capacitor.isNativePlatform()) return () => {}
   let disposed = false

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Film, Heart, Lock, MessageCircle, Play, Share } from 'lucide-react'
+import { Film, Heart, Lock, MessageCircle, MoreHorizontal, Play, Share } from 'lucide-react'
 import { resolveApiUrl, vaultRawHref } from '@/lib/api'
 import type { FeedPostView } from '@/lib/types'
 import { UserAvatar } from './UserAvatar'
@@ -111,6 +111,7 @@ interface PostCardProps {
   onOpenProfile: (handle: string) => void
   onLike: (postId: string) => Promise<void>
   onShare: (post: FeedPostView) => void
+  onOpenMenu?: (post: FeedPostView) => void
   onSubscribeCreator?: (handle: string) => Promise<void>
 }
 
@@ -122,6 +123,7 @@ export function PostCard({
   onOpenProfile,
   onLike,
   onShare,
+  onOpenMenu,
   onSubscribeCreator,
 }: PostCardProps) {
   const [subscribing, setSubscribing] = useState(false)
@@ -200,6 +202,19 @@ export function PostCard({
             <span className="ml-0.5 shrink-0 rounded-md border border-[#2f3336] bg-[#16181c] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[#71767b]">
               {post.sourceLabel}
             </span>
+          )}
+          {onOpenMenu && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onOpenMenu(post)
+              }}
+              aria-label={`More options for post by ${post.authorName}`}
+              className="-mr-1.5 ml-auto inline-flex size-8 shrink-0 items-center justify-center rounded-full text-[#71767b] transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
+            >
+              <MoreHorizontal className="size-4" aria-hidden="true" />
+            </button>
           )}
         </div>
 

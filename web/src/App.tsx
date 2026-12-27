@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Capacitor } from '@capacitor/core'
 import { Plus } from 'lucide-react'
 import { AppShell } from './components/AppShell'
 import { AuthGateScreen } from './components/AuthGateScreen'
@@ -8,16 +9,19 @@ import { ComposeSheet } from './components/ComposeSheet'
 import { EditProfileSheet } from './components/EditProfileSheet'
 import { FeedTab, type FeedViewTab } from './components/FeedTab'
 import { ForeverBrandMark } from './components/Icons'
+import { ModerationMenuSheet, type ModerationMenuTarget } from './components/ModerationMenuSheet'
 import { formatCentsUsd } from './components/PostCard'
 import { PostThreadView } from './components/PostThreadView'
 import { ProfileView } from './components/ProfileView'
 import { SaveVaultSheet } from './components/SaveVaultSheet'
 import { SettingsDialog } from './components/SettingsDialog'
+import { TermsSheet } from './components/TermsSheet'
 import { TipSheet } from './components/TipSheet'
 import { VaultTab } from './components/VaultTab'
 import {
   activateLocalPlan,
   ApiError,
+  blockUserHandle,
   cancelCreatorSubscription,
   createFeedPost,
   createSession,
@@ -25,6 +29,7 @@ import {
   createVaultItem,
   fetchAuthConfig,
   fetchBillingPlans,
+  fetchBlockedHandles,
   fetchChatMessages,
   fetchChatOverview,
   fetchFeed,
@@ -36,9 +41,11 @@ import {
   registerDeviceChatKey,
   sendEncryptedDm,
   signInWithPrivy,
+  submitModerationReport,
   subscribeToCreator,
   tipProfile,
   toggleFeedLike,
+  unblockUserHandle,
   updateExtraUsagePreference,
   updateMyProfile,
 } from './lib/api'
@@ -48,7 +55,12 @@ import {
   fileToBase64,
   getOrCreateDeviceKeypair,
 } from './lib/crypto'
-import { registerNativeBackHandler, tapHaptic } from './lib/native'
+import {
+  openExternalUrl,
+  registerNativeBackHandler,
+  registerNativeResumeHandler,
+  tapHaptic,
+} from './lib/native'
 import { useColorScheme } from './lib/theme'
 import type {
   AuthConfigResponse,
@@ -65,6 +77,8 @@ import type {
   FeedTag,
   PlanId,
   ProfileUpdateRequest,
+  ReportReason,
+  ReportTargetType,
   SubscriptionPlan,
   TabId,
   TipAmountCents,
@@ -130,6 +144,9 @@ export function App() {
   const [composeOpen, setComposeOpen] = useState(false)
   const [saveVaultOpen, setSaveVaultOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [termsOpen, setTermsOpen] = useState(false)
+  const [blockedHandles, setBlockedHandles] = useState<string[]>([])
+  const [moderationTarget, setModerationTarget] = useState<ModerationMenuTarget | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const toastTimerRef = useRef<number | null>(null)
@@ -193,6 +210,14 @@ export function App() {
 
   const handleNativeBackRef = useRef<() => boolean>(() => false)
   handleNativeBackRef.current = () => {
+    if (termsOpen) {
+      setTermsOpen(false)
+      return true
+    }
+    if (moderationTarget) {
+      setModerationTarget(null)
+      return true
+    }
     if (billingOpen) {
       setBillingOpen(false)
       return true
@@ -233,6 +258,21 @@ export function App() {
   }
 
   useEffect(() => registerNativeBackHandler(() => handleNativeBackRef.current()), [])
+
+  useEffect(
+    () =>
+      registerNativeResumeHandler(() => {
+        void fetchSession()
+          .then((res) => {
+            if (res.authenticated && res.session) {
+              setSession(res.session)
+              setUsage(res.billing)
+            }
+          })
+          .catch(() => {})
+      }),
+    [],
+  )
 
   const openBilling = useCallback(
     (tab: 'plans' | 'credits' = 'plans') => {
@@ -329,6 +369,13 @@ export function App() {
       } catch {
         // ignore profile metadata error
       }
+
+      try {
+        const blocksRes = await fetchBlockedHandles()
+        setBlockedHandles(blocksRes.blockedHandles)
+      } catch {
+        // ignore blocks load error
+      }
     },
     [decryptRecords],
   )
@@ -379,8 +426,12 @@ export function App() {
       if (typeof window !== 'undefined') {
         const params = new URLSearchParams(window.location.search)
         const linkedPost = params.get('post')
+        const linkedProfile = params.get('profile')
         if (linkedPost) {
           setNavStack([{ kind: 'post', postId: linkedPost }])
+        } else if (linkedProfile) {
+          const normalized = linkedProfile.startsWith('@') ? linkedProfile : `@${linkedProfile}`
+          setNavStack([{ kind: 'profile', handle: normalized }])
         }
         const checkoutStatus = params.get('checkout')
         if (checkoutStatus === 'success') {
@@ -407,12 +458,17 @@ export function App() {
     await Promise.all([refreshFeed(), loadAuthenticatedData(created.session)])
   }
 
-  const handleLocalSignIn = async (params: { handle: string; displayName?: string }) => {
+  const handleLocalSignIn = async (params: {
+    handle: string
+    displayName?: string
+    acceptedTerms: boolean
+  }) => {
     const deviceKey = await getOrCreateDeviceKeypair()
     const created = await createSession({
       handle: params.handle,
       ...(params.displayName ? { displayName: params.displayName } : {}),
       dmPublicKeyHex: deviceKey.publicKeyHex,
+      acceptedTerms: params.acceptedTerms,
     })
     await completeSignIn(created)
   }
@@ -421,6 +477,7 @@ export function App() {
     token: string
     handle?: string
     displayName?: string
+    acceptedTerms: boolean
   }) => {
     const deviceKey = await getOrCreateDeviceKeypair()
     const created = await signInWithPrivy({
@@ -428,6 +485,7 @@ export function App() {
       handle: params.handle,
       displayName: params.displayName,
       dmPublicKeyHex: deviceKey.publicKeyHex,
+      acceptedTerms: params.acceptedTerms,
     })
     await completeSignIn(created)
   }
@@ -437,6 +495,9 @@ export function App() {
     setSession(null)
     setUsage(null)
     setEditingProfile(null)
+    setBlockedHandles([])
+    setModerationTarget(null)
+    setTermsOpen(false)
     setContacts([])
     setConversations([])
     setDecryptedByMessageId({})
@@ -637,6 +698,92 @@ export function App() {
     [announce, showToast],
   )
 
+  const handleCopyModerationLink = useCallback(
+    (target: ModerationMenuTarget) => {
+      if (target.kind === 'post') {
+        handleSharePost(target.post)
+        return
+      }
+      const shareUrl = `${window.location.origin}/?profile=${encodeURIComponent(target.profile.handle)}`
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        void navigator.clipboard.writeText(shareUrl).catch(() => {})
+      }
+      showToast('Link copied')
+      announce('Profile link copied')
+    },
+    [announce, handleSharePost, showToast],
+  )
+
+  const handleSubmitReport = useCallback(
+    async (params: {
+      targetType: ReportTargetType
+      targetId: string
+      reason: ReportReason
+      details?: string
+    }) => {
+      await submitModerationReport(params)
+      tapHaptic('light')
+      showToast('Report submitted. Thank you.')
+      announce('Report submitted')
+    },
+    [announce, showToast],
+  )
+
+  const handleBlockHandle = useCallback(
+    async (handle: string) => {
+      const res = await blockUserHandle(handle)
+      const lower = res.blockedHandle.toLowerCase()
+      tapHaptic('medium')
+      setBlockedHandles(res.blockedHandles)
+      setPosts((prev) => prev.filter((p) => p.authorHandle.toLowerCase() !== lower))
+      setContacts((prev) => prev.filter((c) => c.handle.toLowerCase() !== lower))
+      setConversations((prev) => prev.filter((c) => c.peer.handle.toLowerCase() !== lower))
+      setSelectedChatPeer((prev) => (prev && prev.toLowerCase() === lower ? null : prev))
+      setNavStack((prev) =>
+        prev.filter((item) => {
+          if (item.kind === 'profile') return item.handle.toLowerCase() !== lower
+          if (
+            moderationTarget?.kind === 'post' &&
+            moderationTarget.post.id === item.postId &&
+            moderationTarget.post.authorHandle.toLowerCase() === lower
+          ) {
+            return false
+          }
+          const matchingPost = posts.find((p) => p.id === item.postId)
+          return !matchingPost || matchingPost.authorHandle.toLowerCase() !== lower
+        }),
+      )
+      setProfileRefreshKey((k) => k + 1)
+      showToast(`Blocked ${res.blockedHandle}`)
+      announce(`Blocked ${res.blockedHandle}`)
+    },
+    [announce, moderationTarget, posts, showToast],
+  )
+
+  const handleUnblockHandle = useCallback(
+    async (handle: string) => {
+      const res = await unblockUserHandle(handle)
+      tapHaptic('light')
+      setBlockedHandles(res.blockedHandles)
+      setProfileRefreshKey((k) => k + 1)
+      await refreshFeed()
+      try {
+        const chatOverview = await fetchChatOverview()
+        setContacts(chatOverview.contacts)
+        setConversations(chatOverview.conversations)
+        const allMessages = chatOverview.conversations.flatMap((c) => c.messages)
+        if (allMessages.length > 0) {
+          await decryptRecords(allMessages)
+        }
+      } catch {
+        // ignore chat refresh failure
+      }
+      showToast(`Unblocked ${res.unblockedHandle}`)
+      announce(`Unblocked ${res.unblockedHandle}`)
+    },
+    [announce, decryptRecords, refreshFeed, showToast],
+  )
+
   const handleCommentCreated = useCallback(
     (postId: string, commentsCount: number, nextUsage: BillingUsageResponse) => {
       setUsage(nextUsage)
@@ -777,7 +924,13 @@ export function App() {
     packId?: CreditPackId
   }) => {
     const res = await createStripeCheckout(params)
-    window.location.assign(res.url)
+    if (!openExternalUrl(res.url)) {
+      throw new Error('Checkout link is unavailable right now.')
+    }
+    if (Capacitor.isNativePlatform()) {
+      setBillingOpen(false)
+      showToast('Checkout opened in your browser.')
+    }
   }
 
   const handleActivateLocalBilling = async (params: {
@@ -851,6 +1004,7 @@ export function App() {
         onOpenProfile={pushProfile}
         onLike={handleLikePost}
         onShare={handleSharePost}
+        onOpenMenu={(post) => setModerationTarget({ kind: 'post', post })}
         onCommentCreated={handleCommentCreated}
         onNeedSubscribe={(tab) => openBilling(tab)}
         onSubscribeCreator={handleSubscribeCreator}
@@ -879,6 +1033,8 @@ export function App() {
         onShowToast={showToast}
         onLike={handleLikePost}
         onShare={handleSharePost}
+        onOpenPostMenu={(post) => setModerationTarget({ kind: 'post', post })}
+        onOpenProfileMenu={(profile) => setModerationTarget({ kind: 'profile', profile })}
       />
     ) : undefined
 
@@ -947,10 +1103,24 @@ export function App() {
               open={settingsOpen}
               session={session}
               usage={usage}
+              blockedHandles={blockedHandles}
               onOpenEditProfile={() => void handleOpenMyEditProfile()}
               onOpenBilling={() => openBilling('plans')}
+              onOpenTerms={() => setTermsOpen(true)}
+              onUnblockHandle={handleUnblockHandle}
               onSignOut={handleSignOut}
               onOpenChange={setSettingsOpen}
+            />
+            <TermsSheet open={termsOpen} onOpenChange={setTermsOpen} />
+            <ModerationMenuSheet
+              target={moderationTarget}
+              myHandle={session?.handle ?? null}
+              blockedHandles={blockedHandles}
+              onClose={() => setModerationTarget(null)}
+              onCopyLink={handleCopyModerationLink}
+              onSubmitReport={handleSubmitReport}
+              onBlockHandle={handleBlockHandle}
+              onUnblockHandle={handleUnblockHandle}
             />
             <EditProfileSheet
               open={editProfileOpen}
@@ -985,6 +1155,7 @@ export function App() {
             onOpenProfile={pushProfile}
             onLike={handleLikePost}
             onShare={handleSharePost}
+            onOpenPostMenu={(post) => setModerationTarget({ kind: 'post', post })}
             onSubscribeCreator={handleSubscribeCreator}
           />
         )}
@@ -1040,6 +1211,7 @@ export function App() {
             onShowToast={showToast}
             onLike={handleLikePost}
             onShare={handleSharePost}
+            onOpenPostMenu={(post) => setModerationTarget({ kind: 'post', post })}
           />
         )}
       </AppShell>

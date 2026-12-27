@@ -16,10 +16,13 @@ import type {
   FeedPostView,
   FeedTag,
   FollowToggleResponse,
+  ModerationReport,
   PlanId,
   ProfileDetailResponse,
   ProfileUpdateRequest,
   RelayerReceipt,
+  ReportReason,
+  ReportTargetType,
   StripeCheckoutResponse,
   SubscriptionPlan,
   TipAmountCents,
@@ -115,6 +118,7 @@ export async function createSession(params: {
   handle: string
   displayName?: string
   dmPublicKeyHex?: string
+  acceptedTerms?: boolean
 }): Promise<{
   token: string
   session: AuthSessionView
@@ -138,6 +142,7 @@ export async function signInWithPrivy(params: {
   displayName?: string
   solanaAddress?: string
   dmPublicKeyHex?: string
+  acceptedTerms?: boolean
 }): Promise<{
   token: string
   session: AuthSessionView
@@ -407,4 +412,38 @@ export async function exportEncryptedKeyBackup(passphrase: string): Promise<{
     method: 'POST',
     body: JSON.stringify({ passphrase }),
   })
+}
+
+export async function submitModerationReport(params: {
+  targetType: ReportTargetType
+  targetId: string
+  reason: ReportReason
+  details?: string
+}): Promise<{ ok: true; report: ModerationReport }> {
+  return apiRequest('/api/reports', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  })
+}
+
+export async function fetchBlockedHandles(): Promise<{ blockedHandles: string[] }> {
+  return apiRequest('/api/blocks')
+}
+
+export async function blockUserHandle(handle: string): Promise<{
+  ok: true
+  blockedHandle: string
+  blockedHandles: string[]
+}> {
+  const clean = handle.trim().replace(/^@+/, '')
+  return apiRequest(`/api/blocks/${encodeURIComponent(clean)}`, { method: 'POST' })
+}
+
+export async function unblockUserHandle(handle: string): Promise<{
+  ok: true
+  unblockedHandle: string
+  blockedHandles: string[]
+}> {
+  const clean = handle.trim().replace(/^@+/, '')
+  return apiRequest(`/api/blocks/${encodeURIComponent(clean)}`, { method: 'DELETE' })
 }

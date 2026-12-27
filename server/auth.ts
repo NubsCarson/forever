@@ -27,6 +27,7 @@ export interface UserRecord {
   avatarHue: number;
   avatarUrl?: string;
   deviceDmPublicKeyHex: string | null;
+  acceptedTermsAt?: string;
   createdAt: string;
 }
 
@@ -419,7 +420,12 @@ export class AuthService {
 
   public updateUserProfileMeta(
     userId: string,
-    patch: { displayName?: string; avatarHue?: number; avatarUrl?: string | null },
+    patch: {
+      displayName?: string;
+      avatarHue?: number;
+      avatarUrl?: string | null;
+      acceptedTermsAt?: string;
+    },
   ): UserRecord | null {
     const user = this.usersById.get(userId);
     if (!user) return null;
@@ -436,6 +442,9 @@ export class AuthService {
     }
     if (patch.avatarUrl !== undefined) {
       user.avatarUrl = patch.avatarUrl ? patch.avatarUrl : undefined;
+    }
+    if (typeof patch.acceptedTermsAt === "string" && patch.acceptedTermsAt.trim().length > 0) {
+      user.acceptedTermsAt = patch.acceptedTermsAt;
     }
     return user;
   }
@@ -468,6 +477,7 @@ export class AuthService {
       planId: usage.planId,
       subscriptionStatus: usage.subscriptionStatus,
       isSubscribed: usage.isSubscribed,
+      ...(user.acceptedTermsAt ? { acceptedTermsAt: user.acceptedTermsAt } : {}),
       createdAt: user.createdAt,
     };
   }

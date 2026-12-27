@@ -43,6 +43,7 @@ export interface StoredProfileRecord {
   dmPublicKeyHex?: string;
   subscriptionsEnabled: boolean;
   subscriptionPriceCents: CreatorSubscriptionPriceCents;
+  acceptedTermsAt?: string;
 }
 
 const GENERIC_ONCHAIN_NAMES = new Set(["Anonymous", "On-Chain User", "On-Chain Media"]);
@@ -160,6 +161,9 @@ export class ProfileService {
               : {}),
             subscriptionsEnabled: Boolean(rec.subscriptionsEnabled),
             subscriptionPriceCents: normalizeSubscriptionPrice(rec.subscriptionPriceCents),
+            ...(typeof rec.acceptedTermsAt === "string" && rec.acceptedTermsAt.trim().length > 0
+              ? { acceptedTermsAt: rec.acceptedTermsAt }
+              : {}),
           };
           this.profilesByHandle.set(lowerKey, normalizedRec);
           this.feed.syncUserDisplay(
@@ -193,7 +197,7 @@ export class ProfileService {
     });
   }
 
-  public ensureProfileForUser(user: UserRecord): StoredProfileRecord {
+  public ensureProfileForUser(user: UserRecord, acceptedTerms = false): StoredProfileRecord {
     const key = user.handle.toLowerCase();
     const walletAddress = this.auth.getEffectiveSolanaAddress(user);
     const dmPublicKeyHex = this.auth.getEffectiveDmPublicKeyHex(user);
@@ -209,6 +213,10 @@ export class ProfileService {
         existing.dmPublicKeyHex = validDmKey;
         dirty = true;
       }
+      if (acceptedTerms && !existing.acceptedTermsAt) {
+        existing.acceptedTermsAt = new Date().toISOString();
+        dirty = true;
+      }
       if (dirty) {
         this.persistToDisk();
       }
@@ -216,10 +224,12 @@ export class ProfileService {
         displayName: existing.displayName,
         avatarHue: existing.avatarHue,
         ...(existing.avatarUrl !== undefined ? { avatarUrl: existing.avatarUrl || null } : {}),
+        ...(existing.acceptedTermsAt ? { acceptedTermsAt: existing.acceptedTermsAt } : {}),
       });
       return existing;
     }
 
+    const acceptedTermsAt = acceptedTerms ? new Date().toISOString() : undefined;
     const created: StoredProfileRecord = {
       handle: user.handle,
       displayName: user.displayName,
@@ -235,7 +245,11 @@ export class ProfileService {
       ...(validDmKey ? { dmPublicKeyHex: validDmKey } : {}),
       subscriptionsEnabled: false,
       subscriptionPriceCents: DEFAULT_SUBSCRIPTION_PRICE_CENTS,
+      ...(acceptedTermsAt ? { acceptedTermsAt } : {}),
     };
+    if (acceptedTermsAt) {
+      this.auth.updateUserProfileMeta(user.userId, { acceptedTermsAt });
+    }
     this.profilesByHandle.set(key, created);
     this.persistToDisk();
     return created;
@@ -373,6 +387,7 @@ export class ProfileService {
       subscribersCount: this.earnings ? this.earnings.countActiveSubscribers(rec.handle) : 0,
       isSubscribedToCreator: Boolean(activeSub),
       subscriptionExpiresAt: activeSub ? activeSub.expiresAt : null,
+      ...(rec.acceptedTermsAt ? { acceptedTermsAt: rec.acceptedTermsAt } : {}),
     };
   }
 

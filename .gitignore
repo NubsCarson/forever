@@ -2,10 +2,10 @@ node_modules/
 web/node_modules/
 dist/
 web/dist/
-.env
-.env.local
-data/*.json
-data/vault/
+.env*
+!.env.example
+data/*
+!data/.gitkeep
 *.log
 .DS_Store
 

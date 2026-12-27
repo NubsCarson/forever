@@ -1,11 +1,13 @@
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import {
   ArrowLeft,
+  Ban,
   Check,
   ChevronRight,
   Copy,
   CreditCard,
   Download,
+  FileText,
   Lock,
   User,
 } from 'lucide-react'
@@ -18,8 +20,11 @@ interface SettingsDialogProps {
   open: boolean
   session: AuthSessionView | null
   usage: BillingUsageResponse | null
+  blockedHandles: string[]
   onOpenEditProfile: () => void
   onOpenBilling: () => void
+  onOpenTerms: () => void
+  onUnblockHandle: (handle: string) => Promise<void>
   onSignOut: () => Promise<void>
   onOpenChange: (open: boolean) => void
 }
@@ -41,13 +46,17 @@ export function SettingsDialog({
   open,
   session,
   usage,
+  blockedHandles,
   onOpenEditProfile,
   onOpenBilling,
+  onOpenTerms,
+  onUnblockHandle,
   onSignOut,
   onOpenChange,
 }: SettingsDialogProps) {
   const passphraseId = useId()
-  const [subview, setSubview] = useState<'main' | 'backup'>('main')
+  const [subview, setSubview] = useState<'main' | 'backup' | 'blocked'>('main')
+  const [unblockingHandle, setUnblockingHandle] = useState<string | null>(null)
   const [passphrase, setPassphrase] = useState('')
   const [downloading, setDownloading] = useState(false)
   const [backupFile, setBackupFile] = useState<EncryptedKeyBackup | null>(null)
@@ -96,6 +105,19 @@ export function SettingsDialog({
     }
   }
 
+  const handleUnblockClick = async (handle: string) => {
+    if (unblockingHandle) return
+    setUnblockingHandle(handle)
+    setError(null)
+    try {
+      await onUnblockHandle(handle)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to unblock account right now.')
+    } finally {
+      setUnblockingHandle(null)
+    }
+  }
+
   const handleSignOutClick = async () => {
     if (signingOut) return
     setSigningOut(true)
@@ -123,21 +145,25 @@ export function SettingsDialog({
             <button
               type="button"
               onClick={() => {
-                if (subview === 'backup') {
+                if (subview !== 'main') {
                   setSubview('main')
                   setError(null)
                 } else {
                   onOpenChange(false)
                 }
               }}
-              aria-label={subview === 'backup' ? 'Back to Settings' : 'Close Settings'}
+              aria-label={subview !== 'main' ? 'Back to Settings' : 'Close Settings'}
               className="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-[#e7e9ea] transition-colors hover:bg-[#16181c]"
             >
               <ArrowLeft className="size-5" aria-hidden="true" />
             </button>
 
             <h2 className="min-w-0 truncate text-[18px] font-bold tracking-tight text-[#e7e9ea]">
-              {subview === 'backup' ? 'Recovery Backup' : 'Settings'}
+              {subview === 'backup'
+                ? 'Recovery Backup'
+                : subview === 'blocked'
+                  ? 'Blocked accounts'
+                  : 'Settings'}
             </h2>
           </div>
         </header>
@@ -224,6 +250,55 @@ export function SettingsDialog({
                   <ChevronRight className="size-5 shrink-0 text-[#71767b]" aria-hidden="true" />
                 </button>
 
+                {/* Blocked accounts */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null)
+                    setSubview('blocked')
+                  }}
+                  className="flex min-h-[68px] w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#16181c]"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[#16181c] text-[#e7e9ea]">
+                      <Ban className="size-[18px]" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-[15px] font-semibold text-[#e7e9ea]">
+                        Blocked accounts
+                      </p>
+                      <p className="mt-0.5 truncate text-[13px] text-[#71767b]">
+                        {blockedHandles.length === 0
+                          ? 'No blocked accounts'
+                          : `${blockedHandles.length} blocked ${blockedHandles.length === 1 ? 'account' : 'accounts'}`}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="size-5 shrink-0 text-[#71767b]" aria-hidden="true" />
+                </button>
+
+                {/* Terms & Community Guidelines */}
+                <button
+                  type="button"
+                  onClick={onOpenTerms}
+                  className="flex min-h-[68px] w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#16181c]"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[#16181c] text-[#e7e9ea]">
+                      <FileText className="size-[18px]" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-[15px] font-semibold text-[#e7e9ea]">
+                        Terms & Community Guidelines
+                      </p>
+                      <p className="mt-0.5 truncate text-[13px] text-[#71767b]">
+                        Safety rules, reporting, and moderation policy
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="size-5 shrink-0 text-[#71767b]" aria-hidden="true" />
+                </button>
+
                 {/* Privacy */}
                 <div className="flex items-start gap-3 px-4 py-4">
                   <span className="mt-0.5 inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[#16181c] text-[#e7e9ea]">
@@ -256,6 +331,43 @@ export function SettingsDialog({
                     {signingOut ? 'Signing out...' : 'Sign Out'}
                   </button>
                 </div>
+              )}
+            </div>
+          ) : subview === 'blocked' ? (
+            <div className="flex flex-col">
+              {error && (
+                <p role="alert" className="px-4 pt-4 text-[13px] font-medium text-[#f4212e]">
+                  {error}
+                </p>
+              )}
+              {blockedHandles.length === 0 ? (
+                <div className="px-6 py-14 text-center">
+                  <p className="text-[15px] font-bold text-[#e7e9ea]">No blocked accounts</p>
+                  <p className="mt-1 text-[13px] text-[#71767b]">
+                    Accounts you block are hidden from your feed, replies, videos, and messages.
+                  </p>
+                </div>
+              ) : (
+                <ul role="list" className="divide-y divide-[#2f3336] border-b border-[#2f3336]">
+                  {blockedHandles.map((handle) => (
+                    <li
+                      key={handle}
+                      className="flex min-h-[60px] items-center justify-between gap-3 px-4 py-3"
+                    >
+                      <span className="truncate text-[15px] font-semibold text-[#e7e9ea]">
+                        {handle}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={unblockingHandle === handle}
+                        onClick={() => void handleUnblockClick(handle)}
+                        className="inline-flex min-h-[34px] shrink-0 items-center justify-center rounded-full border border-[#2f3336] bg-black px-3.5 text-[13px] font-bold text-[#e7e9ea] transition-colors hover:border-[#71767b] hover:bg-[#16181c] disabled:opacity-45"
+                      >
+                        {unblockingHandle === handle ? 'Unblocking...' : 'Unblock'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
           ) : (

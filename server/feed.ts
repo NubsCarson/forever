@@ -13,6 +13,7 @@ import type { UserRecord } from "./auth.js";
 import { normalizeHandle } from "./auth.js";
 import { isValidSolanaPubkey } from "./base58.js";
 import { BillingEngine } from "./billing.js";
+import type { ModerationService } from "./moderation.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
 import { readJsonFile, sha256Hex, stripDashes, writeJsonFileAtomic } from "./storage.js";
 import {
@@ -23,6 +24,8 @@ import {
   fetchGatewayTableRows,
   getGatewayBaseUrl,
   getGlobalFeedTableId,
+  getWatchVideoAuthorHandle,
+  getWatchVideoFeedPostId,
   hueFromSig,
 } from "./watch.js";
 
@@ -366,6 +369,7 @@ export class FeedService {
   private readonly watchService: WatchService;
   private readonly billing: BillingEngine;
   private readonly relayer: GaslessSponsorRelayer;
+  private readonly moderation?: ModerationService;
   private cachedSocialPosts: FeedPost[] | null = null;
   private cachedSocialSource: "live-gateway" | "offline" = "offline";
   private cachedSocialGatewayBase = "";
@@ -387,10 +391,12 @@ export class FeedService {
     billing: BillingEngine,
     relayer: GaslessSponsorRelayer,
     dataDir?: string,
+    moderation?: ModerationService,
   ) {
     this.watchService = watchService;
     this.billing = billing;
     this.relayer = relayer;
+    this.moderation = moderation;
     this.dataFilePath = dataDir ? path.join(dataDir, "feed.json") : null;
     this.loadFromDisk();
   }
@@ -574,10 +580,8 @@ export class FeedService {
   }
 
   private buildLiveVideoPost(video: WatchVideo): FeedPost {
-    const postId = `feed_live_${video.id.slice(0, 16)}`;
-    const signerShort = video.signerAddress
-      ? `@${video.signerAddress.slice(0, 8).toLowerCase()}`
-      : "@onchain";
+    const postId = getWatchVideoFeedPostId(video.id);
+    const signerShort = getWatchVideoAuthorHandle(video);
     this.recordOnChainWallet(signerShort, video.signerAddress);
     const authorName =
       video.artist && video.artist !== "On-Chain Media"
@@ -620,9 +624,13 @@ export class FeedService {
     };
   }
 
-  private getCommentsForPost(postId: string): FeedComment[] {
+  private getCommentsForPost(postId: string, viewer?: UserRecord | null): FeedComment[] {
     const persisted = this.commentsByPostId.get(postId) || [];
-    return persisted.map((c) => {
+    const visible =
+      viewer && this.moderation
+        ? persisted.filter((c) => !this.moderation!.isBlockedBy(viewer.handle, c.authorHandle))
+        : persisted;
+    return visible.map((c) => {
       const ov = this.displayOverrides.get(c.authorHandle.toLowerCase());
       const resolvedAvatarUrl = ov ? ov.avatarUrl : c.avatarUrl || undefined;
       return {
@@ -674,7 +682,11 @@ export class FeedService {
     const livePosts = dedupedOnChain.slice(0, MAX_LIVE_ONCHAIN_POSTS);
     this.lastLiveOnChainPosts = livePosts;
 
-    const combined = [...this.localPosts, ...livePosts];
+    const combined = [...this.localPosts, ...livePosts].filter((post) => {
+      if (this.moderation?.isPostHidden(post.id)) return false;
+      if (viewer && this.moderation?.isBlockedBy(viewer.handle, post.authorHandle)) return false;
+      return true;
+    });
     combined.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
 
     let items = combined.map((post) => this.projectPostForViewer(post, viewer));
@@ -709,7 +721,7 @@ export class FeedService {
     const likedByMe = viewer
       ? Boolean(likesSet?.has(viewer.userId) || likesSet?.has(viewer.handle.toLowerCase()))
       : false;
-    const comments = this.getCommentsForPost(post.id);
+    const comments = this.getCommentsForPost(post.id, viewer);
     const ov = this.displayOverrides.get(post.authorHandle.toLowerCase());
     const resolvedAvatarUrl = ov ? ov.avatarUrl : post.avatarUrl || undefined;
     const authorName = ov ? ov.displayName : post.authorName;
@@ -786,7 +798,7 @@ export class FeedService {
         error: `Subscribe to ${post.authorHandle} to view this subscribers-only post and its replies.`,
       };
     }
-    const comments = this.getCommentsForPost(postId);
+    const comments = this.getCommentsForPost(postId, viewer);
     return { ok: true, post, comments, total: comments.length };
   }
 

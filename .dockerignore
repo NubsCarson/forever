@@ -6,9 +6,10 @@ dist
 web/dist
 ios
 android
+deploy
+tests
 data/*
 !data/.gitkeep
-.env
-.env.local
+.env*
 *.log
 .DS_Store

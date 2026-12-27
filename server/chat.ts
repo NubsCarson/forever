@@ -12,6 +12,7 @@ import { isValidX25519PubHex, validateEncryptedDmEnvelope } from "../shared/cryp
 import type { AuthService, UserRecord } from "./auth.js";
 import { normalizeHandle } from "./auth.js";
 import { BillingEngine } from "./billing.js";
+import type { ModerationService } from "./moderation.js";
 import type { ProfileService, StoredProfileRecord } from "./profiles.js";
 import { IQ_CODE_IN_PROGRAM_ID, StewardPolicyEngine } from "./steward.js";
 import { readJsonFile, sha256Hex, writeJsonFileAtomic } from "./storage.js";
@@ -32,6 +33,7 @@ export class ChatService {
   private readonly billing: BillingEngine;
   private readonly steward: StewardPolicyEngine;
   private readonly profiles: ProfileService;
+  private readonly moderation?: ModerationService;
   private readonly dataFilePath: string | null;
   private readonly messagesByThread = new Map<string, ChatMessageRecord[]>();
 
@@ -41,11 +43,13 @@ export class ChatService {
     steward: StewardPolicyEngine,
     profiles: ProfileService,
     dataDir?: string,
+    moderation?: ModerationService,
   ) {
     this.auth = auth;
     this.billing = billing;
     this.steward = steward;
     this.profiles = profiles;
+    this.moderation = moderation;
     this.dataFilePath = dataDir ? path.join(dataDir, "chat.json") : null;
     this.loadFromDisk();
   }
@@ -106,6 +110,7 @@ export class ChatService {
     for (const user of this.auth.listUsers()) {
       const lower = user.handle.toLowerCase();
       if (excludeLower && lower === excludeLower) continue;
+      if (excludeHandle && this.moderation?.isBlockedBy(excludeHandle, user.handle)) continue;
       const contact = this.toContact(user);
       if (contact) {
         seen.add(lower);
@@ -116,6 +121,7 @@ export class ChatService {
     for (const stored of this.profiles.listPersistedProfiles()) {
       const lower = stored.handle.toLowerCase();
       if ((excludeLower && lower === excludeLower) || seen.has(lower)) continue;
+      if (excludeHandle && this.moderation?.isBlockedBy(excludeHandle, stored.handle)) continue;
       seen.add(lower);
       out.push(this.toContactFromProfile(stored));
     }
@@ -177,10 +183,15 @@ export class ChatService {
       return { ok: false, statusCode: 404, error: "Contact not found" };
     }
     const threadId = makeThreadId(user.handle, peer.handle);
+    const messages = (this.messagesByThread.get(threadId) || []).filter(
+      (m) =>
+        !this.moderation?.isBlockedBy(user.handle, m.senderHandle) &&
+        !this.moderation?.isBlockedBy(user.handle, m.recipientHandle),
+    );
     return {
       ok: true,
       peer,
-      messages: [...(this.messagesByThread.get(threadId) || [])],
+      messages,
     };
   }
 
@@ -213,6 +224,13 @@ export class ChatService {
     const recipientHandleRaw =
       typeof rawPayload.recipientHandle === "string" ? rawPayload.recipientHandle : "";
     const peer = this.lookupContact(recipientHandleRaw);
+    if (peer && this.moderation?.isEitherBlocked(user.handle, peer.handle)) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: "Direct messages are blocked between these accounts.",
+      };
+    }
     if (!peer || !isValidX25519PubHex(peer.dmPublicKeyHex)) {
       return {
         ok: false,

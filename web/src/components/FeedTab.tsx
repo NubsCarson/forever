@@ -15,6 +15,7 @@ interface FeedTabProps {
   onOpenProfile: (handle: string) => void
   onLike: (postId: string) => Promise<void>
   onShare: (post: FeedPostView) => void
+  onOpenPostMenu?: (post: FeedPostView) => void
   onSubscribeCreator?: (handle: string) => Promise<void>
 }
 
@@ -93,6 +94,7 @@ export function FeedTab({
   onOpenProfile,
   onLike,
   onShare,
+  onOpenPostMenu,
   onSubscribeCreator,
 }: FeedTabProps) {
   const [playingPostId, setPlayingPostId] = useState<string | null>(null)
@@ -206,6 +208,7 @@ export function FeedTab({
                 onOpenProfile={onOpenProfile}
                 onLike={onLike}
                 onShare={onShare}
+                onOpenMenu={onOpenPostMenu}
                 onSubscribeCreator={onSubscribeCreator}
               />
             </li>

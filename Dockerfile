@@ -23,6 +23,7 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=4186 \
     FOREVER_DRY_RUN=false \
+    FOREVER_ALLOW_LOCAL_TEST_BILLING=false \
     FOREVER_WRITE_RPM=90
 
 COPY package.json ./

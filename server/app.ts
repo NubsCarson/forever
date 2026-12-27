@@ -17,11 +17,16 @@ import {
 import { ChatService } from "./chat.js";
 import { CreatorEarningsService } from "./earnings.js";
 import { FeedService } from "./feed.js";
+import { ModerationService, verifyAdminToken } from "./moderation.js";
 import { ProfileService } from "./profiles.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
 import { StewardPolicyEngine, verifyStewardAuditChain } from "./steward.js";
 import { VaultService } from "./vault.js";
-import { WatchService } from "./watch.js";
+import {
+  WatchService,
+  getWatchVideoAuthorHandle,
+  getWatchVideoFeedPostId,
+} from "./watch.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = __dirname.endsWith(path.join("dist", "server"))
@@ -144,9 +149,29 @@ function applySecurityHeaders(res: http.ServerResponse): void {
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
 }
 
-function applyCors(req: http.IncomingMessage, res: http.ServerResponse): void {
+function parseAllowedCorsOrigins(raw: string | string[] | null | undefined): Set<string> {
+  const origins = new Set<string>();
+  const items = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : [];
+  for (const item of items) {
+    const cleaned = item.trim().replace(/\/+$/, "");
+    if (/^https?:\/\/[^/\s]+$/i.test(cleaned)) {
+      origins.add(cleaned.toLowerCase());
+    }
+  }
+  return origins;
+}
+
+function applyCors(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  extraAllowedOrigins: Set<string>,
+): void {
   const origin = req.headers.origin;
-  if (origin && /^(https?|capacitor):\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) {
+  if (
+    origin &&
+    (/^(https?|capacitor):\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin) ||
+      extraAllowedOrigins.has(origin.trim().replace(/\/+$/, "").toLowerCase()))
+  ) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Vary", "Origin");
@@ -238,6 +263,8 @@ export interface CreateAppOptions {
   privyJwksUrl?: string | null;
   solanaRpcUrl?: string | null;
   iqSenderUrl?: string | null;
+  adminToken?: string | null;
+  corsOrigins?: string[] | string | null;
   dryRun?: boolean;
   writeRpm?: number;
 }
@@ -269,6 +296,16 @@ export function createApp(options?: CreateAppOptions) {
       ? options.allowLocalTestBilling
       : process.env.FOREVER_ALLOW_LOCAL_TEST_BILLING === "true";
 
+  const resolveAdminToken = (): string =>
+    (options?.adminToken !== undefined
+      ? options.adminToken || ""
+      : process.env.FOREVER_ADMIN_TOKEN || ""
+    ).trim();
+
+  const extraCorsOrigins = parseAllowedCorsOrigins(
+    options?.corsOrigins !== undefined ? options.corsOrigins : process.env.FOREVER_CORS_ORIGINS,
+  );
+
   const dataDir =
     options?.dataDir ||
     (options?.vaultStorageDir
@@ -295,15 +332,16 @@ export function createApp(options?: CreateAppOptions) {
     privyAppSecret: options?.privyAppSecret,
     privyJwksUrl: options?.privyJwksUrl,
   });
+  const moderation = new ModerationService(dataDir);
   const watch = new WatchService({ videoDir: options?.videoDir });
-  const feed = new FeedService(watch, billing, relayer, dataDir);
+  const feed = new FeedService(watch, billing, relayer, dataDir, moderation);
   const earnings = new CreatorEarningsService(billing, feed, dataDir);
   const profiles = new ProfileService(auth, feed, steward, dataDir, earnings);
   feed.setSubscriptionAccess((viewerHandle, creatorHandle) => ({
     subscribed: earnings.isActiveCreatorSubscriber(viewerHandle, creatorHandle),
     priceCents: profiles.getSubscriptionPriceCents(creatorHandle),
   }));
-  const chat = new ChatService(auth, billing, steward, profiles, dataDir);
+  const chat = new ChatService(auth, billing, steward, profiles, dataDir, moderation);
   const vault = new VaultService(vaultStorageDir, billing, relayer);
 
   const handleStripeWebhook = async (req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -348,7 +386,7 @@ export function createApp(options?: CreateAppOptions) {
 
   const server = http.createServer(async (req, res) => {
     applySecurityHeaders(res);
-    applyCors(req, res);
+    applyCors(req, res, extraCorsOrigins);
 
     if (req.method === "OPTIONS") {
       res.statusCode = 204;
@@ -442,7 +480,7 @@ export function createApp(options?: CreateAppOptions) {
           sendJson(res, 400, { error: result.error });
           return;
         }
-        profiles.ensureProfileForUser(result.user);
+        profiles.ensureProfileForUser(result.user, body.acceptedTerms === true);
         setSessionCookie(res, result.token);
         sendJson(res, 201, {
           token: result.token,
@@ -471,7 +509,7 @@ export function createApp(options?: CreateAppOptions) {
           sendJson(res, result.statusCode, { error: result.error });
           return;
         }
-        profiles.ensureProfileForUser(result.user);
+        profiles.ensureProfileForUser(result.user, body.acceptedTerms === true);
         setSessionCookie(res, result.token);
         sendJson(res, 201, {
           token: result.token,
@@ -576,10 +614,15 @@ export function createApp(options?: CreateAppOptions) {
           return;
         }
         const body = await readJsonBody(req);
+        const forwardedProto =
+          typeof req.headers["x-forwarded-proto"] === "string"
+            ? req.headers["x-forwarded-proto"].split(",")[0]?.trim()
+            : "";
+        const proto = forwardedProto === "https" || forwardedProto === "http" ? `${forwardedProto}:` : url.protocol;
         const origin =
           (typeof req.headers.origin === "string" && /^https?:\/\//i.test(req.headers.origin)
             ? req.headers.origin
-            : null) || `${url.protocol}//${url.host}`;
+            : null) || `${proto}//${url.host}`;
         const result = await billing.createStripeCheckoutSession(
           user.userId,
           {
@@ -777,8 +820,22 @@ export function createApp(options?: CreateAppOptions) {
 
       // Live Watch & Range Video Streaming
       if (pathname === "/api/watch" && method === "GET") {
+        const user = auth.getUserFromRequest(req, url);
         const forceRefresh = url.searchParams.get("refresh") === "1";
-        sendJson(res, 200, await watch.getWatchCatalog(forceRefresh));
+        const catalog = await watch.getWatchCatalog(forceRefresh);
+        const videos = catalog.videos.filter((video) => {
+          if (
+            moderation.isPostHidden(video.id) ||
+            moderation.isPostHidden(getWatchVideoFeedPostId(video.id))
+          ) {
+            return false;
+          }
+          if (user && moderation.isBlockedBy(user.handle, getWatchVideoAuthorHandle(video))) {
+            return false;
+          }
+          return true;
+        });
+        sendJson(res, 200, { ...catalog, videos });
         return;
       }
 
@@ -1051,6 +1108,111 @@ export function createApp(options?: CreateAppOptions) {
         return;
       }
 
+      // Moderation: Reports, User Blocks & Fail-Closed Admin Hide
+      if (pathname === "/api/reports" && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to submit a report" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const created = moderation.createReport(user.handle, body);
+        if (!created.ok) {
+          sendJson(res, created.statusCode, { error: created.error });
+          return;
+        }
+        sendJson(res, 201, { ok: true, report: created.report });
+        return;
+      }
+
+      if (pathname === "/api/blocks" && method === "GET") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to view blocked accounts" });
+          return;
+        }
+        sendJson(res, 200, { blockedHandles: moderation.getBlockedHandles(user.handle) });
+        return;
+      }
+
+      const blockMatch = pathname.match(/^\/api\/blocks\/([^/]+)$/);
+      if (blockMatch && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to block an account" });
+          return;
+        }
+        const blocked = moderation.blockHandle(user.handle, decodeURIComponent(blockMatch[1]));
+        if (!blocked.ok) {
+          sendJson(res, blocked.statusCode, { error: blocked.error });
+          return;
+        }
+        sendJson(res, 200, blocked);
+        return;
+      }
+
+      if (blockMatch && method === "DELETE") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to unblock an account" });
+          return;
+        }
+        const unblocked = moderation.unblockHandle(user.handle, decodeURIComponent(blockMatch[1]));
+        if (!unblocked.ok) {
+          sendJson(res, unblocked.statusCode, { error: unblocked.error });
+          return;
+        }
+        sendJson(res, 200, unblocked);
+        return;
+      }
+
+      if (pathname === "/api/admin/hide-post" && method === "POST") {
+        const adminCheck = verifyAdminToken(extractBearerToken(req), resolveAdminToken());
+        if (!adminCheck.ok) {
+          sendJson(res, adminCheck.statusCode, { error: adminCheck.error });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const hidden = moderation.hidePost(body.postId, body.reason);
+        if (!hidden.ok) {
+          sendJson(res, hidden.statusCode, { error: hidden.error });
+          return;
+        }
+        sendJson(res, 200, hidden);
+        return;
+      }
+
+      const adminUnhideMatch = pathname.match(/^\/api\/admin\/hide-post\/([^/]+)$/);
+      if (adminUnhideMatch && method === "DELETE") {
+        const adminCheck = verifyAdminToken(extractBearerToken(req), resolveAdminToken());
+        if (!adminCheck.ok) {
+          sendJson(res, adminCheck.statusCode, { error: adminCheck.error });
+          return;
+        }
+        const unhidden = moderation.unhidePost(decodeURIComponent(adminUnhideMatch[1]));
+        if (!unhidden.ok) {
+          sendJson(res, unhidden.statusCode, { error: unhidden.error });
+          return;
+        }
+        sendJson(res, 200, unhidden);
+        return;
+      }
+
+      if (pathname === "/api/admin/reports" && method === "GET") {
+        const adminCheck = verifyAdminToken(extractBearerToken(req), resolveAdminToken());
+        if (!adminCheck.ok) {
+          sendJson(res, adminCheck.statusCode, { error: adminCheck.error });
+          return;
+        }
+        const reports = moderation.listReports();
+        sendJson(res, 200, {
+          reports,
+          hiddenPosts: moderation.listHiddenPosts(),
+          total: reports.length,
+        });
+        return;
+      }
+
       // Permanent Vault
       if (pathname === "/api/vault" && method === "GET") {
         const user = auth.getUserFromRequest(req, url);
@@ -1138,5 +1300,6 @@ export function createApp(options?: CreateAppOptions) {
     profiles,
     chat,
     vault,
+    moderation,
   };
 }

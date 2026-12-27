@@ -1,5 +1,15 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { ArrowLeft, ArrowUp, Film, Heart, Lock, MessageCircle, Play, Share } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowUp,
+  Film,
+  Heart,
+  Lock,
+  MessageCircle,
+  MoreHorizontal,
+  Play,
+  Share,
+} from 'lucide-react'
 import { ApiError, createPostComment, fetchPostComments } from '@/lib/api'
 import type {
   AuthSessionView,
@@ -23,6 +33,7 @@ interface PostThreadViewProps {
   onOpenProfile: (handle: string) => void
   onLike: (postId: string) => Promise<void>
   onShare: (post: FeedPostView) => void
+  onOpenMenu?: (post: FeedPostView) => void
   onCommentCreated: (postId: string, commentsCount: number, usage: BillingUsageResponse) => void
   onNeedSubscribe: (tab?: 'plans' | 'credits') => void
   onSubscribeCreator?: (handle: string) => Promise<void>
@@ -47,6 +58,7 @@ export function PostThreadView({
   onOpenProfile,
   onLike,
   onShare,
+  onOpenMenu,
   onCommentCreated,
   onNeedSubscribe,
   onSubscribeCreator,
@@ -268,6 +280,16 @@ export function PostThreadView({
                       <span className="shrink-0 rounded-md border border-[#2f3336] bg-[#16181c] px-2 py-0.5 text-[11px] font-medium text-[#71767b]">
                         {activePost.sourceLabel}
                       </span>
+                    )}
+                    {onOpenMenu && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenMenu(activePost)}
+                        aria-label={`More options for post by ${activePost.authorName}`}
+                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-[#71767b] transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
+                      >
+                        <MoreHorizontal className="size-4" aria-hidden="true" />
+                      </button>
                     )}
                   </div>
                 </div>

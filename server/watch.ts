@@ -130,6 +130,14 @@ export function hueFromSig(sig: string): number {
   return acc;
 }
 
+export function getWatchVideoFeedPostId(videoId: string): string {
+  return `feed_live_${videoId.slice(0, 16)}`;
+}
+
+export function getWatchVideoAuthorHandle(video: Pick<WatchVideo, "signerAddress">): string {
+  return video.signerAddress ? `@${video.signerAddress.slice(0, 8).toLowerCase()}` : "@onchain";
+}
+
 function parseByteRange(
   rangeHeader: string,
   fileSize: number,
