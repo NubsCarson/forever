@@ -35,8 +35,11 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Build web bundle
+        run: npm --prefix web run build
+
       - name: Run tests
         run: npm test
 
-      - name: Build web bundle
+      - name: Build static Pages bundle
         run: npm run build:pages
