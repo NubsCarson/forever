@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import {
+  DEFAULT_IQ_GATEWAYS,
+  fetchTableRowsWithFailover,
+  isAllowedGatewayHost,
+  normalizeGatewayUrl,
+} from "../shared/iq-gateway.js";
 import type {
   BillingUsageResponse,
   FeedComment,
@@ -19,10 +25,10 @@ import { readJsonFile, sha256Hex, stripDashes, writeJsonFileAtomic } from "./sto
 import {
   BLOCKCHAN_BOARDS,
   CACHE_TTL_MS,
+  GATEWAY_FETCH_TIMEOUT_MS,
   OFFLINE_CACHE_TTL_MS,
   WatchService,
-  fetchGatewayTableRows,
-  getGatewayBaseUrl,
+  getGatewayPool,
   getGlobalFeedTableId,
   getWatchVideoAuthorHandle,
   getWatchVideoFeedPostId,
@@ -31,7 +37,7 @@ import {
 
 /**
  * Live Feed Service (/api/feed & /api/feed/:postId/comments):
- * - Aggregates real live on-chain IQ feeds from IQ_GATEWAY_URL in parallel
+ * - Aggregates real live on-chain IQ feeds from the IQ Gateway failover pool in parallel
  *   (IQ Global Feed + all 6 BlockChan boards + SolTube/media catalog) alongside
  *   real posts published by authenticated users (zero seeded personas or fake posts).
  * - Persists user posts, comments, and likes cleanly to data/feed.json.
@@ -58,12 +64,18 @@ function isValidBase58Signature(value: string): boolean {
   return BASE58_SIG_RE.test(value.trim());
 }
 
-export function resolveBlockchanImageUrl(rawImg: unknown, gatewayBase: string): string | undefined {
+export function resolveBlockchanImageUrl(
+  rawImg: unknown,
+  gatewayBase: string,
+  gatewayPool?: readonly string[],
+): string | undefined {
   if (typeof rawImg !== "string") return undefined;
   const trimmed = rawImg.trim();
   if (!trimmed) return undefined;
+  const normalizedBase =
+    normalizeGatewayUrl(gatewayBase) || gatewayBase.trim().replace(/\/+$/, "");
   if (isValidBase58Signature(trimmed)) {
-    return `${gatewayBase}/img/${encodeURIComponent(trimmed)}.png`;
+    return `${normalizedBase}/img/${encodeURIComponent(trimmed)}.png`;
   }
   if (!trimmed.startsWith("https://")) return undefined;
 
@@ -78,17 +90,13 @@ export function resolveBlockchanImageUrl(rawImg: unknown, gatewayBase: string): 
       return undefined;
     }
 
-    let configuredGatewayHost = "";
-    try {
-      configuredGatewayHost = new URL(gatewayBase).hostname.toLowerCase();
-    } catch {
-      // ignore invalid gatewayBase
-    }
+    const allowedPool = [
+      ...(gatewayPool ?? getGatewayPool()),
+      gatewayBase,
+      ...DEFAULT_IQ_GATEWAYS,
+    ];
 
-    if (
-      (host === "gateway.iqlabs.dev" || (configuredGatewayHost && host === configuredGatewayHost)) &&
-      IQ_GATEWAY_MEDIA_PATH_RE.test(pathname)
-    ) {
+    if (isAllowedGatewayHost(host, allowedPool) && IQ_GATEWAY_MEDIA_PATH_RE.test(pathname)) {
       return parsed.toString();
     }
 
@@ -500,12 +508,13 @@ export class FeedService {
     updatedAt: string;
   }> {
     const now = Date.now();
-    const gatewayBase = getGatewayBaseUrl();
+    const gatewayPool = getGatewayPool();
+    const gatewayPoolKey = gatewayPool.join(",");
     const ttlMs = this.cachedSocialSource === "offline" ? OFFLINE_CACHE_TTL_MS : CACHE_TTL_MS;
     if (
       !forceRefresh &&
       this.cachedSocialPosts &&
-      this.cachedSocialGatewayBase === gatewayBase &&
+      this.cachedSocialGatewayBase === gatewayPoolKey &&
       now - this.lastSocialFetchedAt < ttlMs
     ) {
       return {
@@ -518,26 +527,34 @@ export class FeedService {
     if (
       !forceRefresh &&
       this.inFlightSocialFetch &&
-      this.inFlightSocialFetch.gatewayBase === gatewayBase
+      this.inFlightSocialFetch.gatewayBase === gatewayPoolKey
     ) {
       return this.inFlightSocialFetch.promise;
     }
 
     const run = (async () => {
-      const [globalRows, ...boardRowLists] = await Promise.all([
-        fetchGatewayTableRows(gatewayBase, getGlobalFeedTableId(), 60),
-        ...BLOCKCHAN_BOARDS.map((board) => fetchGatewayTableRows(gatewayBase, board.tableId, 25)),
+      const [globalResult, ...boardResults] = await Promise.all([
+        fetchTableRowsWithFailover(getGlobalFeedTableId(), 60, {
+          gateways: gatewayPool,
+          timeoutMs: GATEWAY_FETCH_TIMEOUT_MS,
+        }),
+        ...BLOCKCHAN_BOARDS.map((board) =>
+          fetchTableRowsWithFailover(board.tableId, 25, {
+            gateways: gatewayPool,
+            timeoutMs: GATEWAY_FETCH_TIMEOUT_MS,
+          }),
+        ),
       ]);
 
-      const anyReachable = globalRows !== null || boardRowLists.some((rows) => rows !== null);
+      const anyReachable = globalResult !== null || boardResults.some((res) => res !== null);
       const posts: FeedPost[] = [];
 
       for (let i = 0; i < BLOCKCHAN_BOARDS.length; i += 1) {
         const board = BLOCKCHAN_BOARDS[i];
-        const rows = boardRowLists[i];
-        if (!rows) continue;
-        for (const row of rows) {
-          const parsed = parseBlockchanRow(row, board.label, gatewayBase);
+        const boardRes = boardResults[i];
+        if (!boardRes) continue;
+        for (const row of boardRes.rows) {
+          const parsed = parseBlockchanRow(row, board.label, boardRes.gateway);
           if (parsed) {
             this.recordOnChainWallet(parsed.authorHandle, row.__signer);
             posts.push(parsed);
@@ -545,9 +562,9 @@ export class FeedService {
         }
       }
 
-      if (globalRows) {
-        for (const row of globalRows) {
-          const parsed = parseGlobalFeedRow(row, gatewayBase);
+      if (globalResult) {
+        for (const row of globalResult.rows) {
+          const parsed = parseGlobalFeedRow(row, globalResult.gateway);
           if (parsed) {
             const addr =
               typeof row.who === "string" && row.who.trim().length > 0 ? row.who : row.__signer;
@@ -559,7 +576,7 @@ export class FeedService {
 
       this.cachedSocialPosts = posts;
       this.cachedSocialSource = anyReachable ? "live-gateway" : "offline";
-      this.cachedSocialGatewayBase = gatewayBase;
+      this.cachedSocialGatewayBase = gatewayPoolKey;
       this.lastSocialFetchedAt = now;
       this.gatewayReachable = anyReachable;
 
@@ -570,7 +587,7 @@ export class FeedService {
       };
     })();
 
-    this.inFlightSocialFetch = { gatewayBase, promise: run };
+    this.inFlightSocialFetch = { gatewayBase: gatewayPoolKey, promise: run };
     run.finally(() => {
       if (this.inFlightSocialFetch?.promise === run) {
         this.inFlightSocialFetch = null;
@@ -899,12 +916,12 @@ export class FeedService {
     | { ok: false; statusCode: number; error: string }
   > {
     const rawBody = typeof input.body === "string" ? input.body.trim() : "";
-    const gatewayPrefix = `${getGatewayBaseUrl()}/`;
+    const gatewayPrefixes = getGatewayPool().map((gw) => `${gw}/`);
     const mediaUrl =
       typeof input.mediaUrl === "string" &&
       (input.mediaUrl.startsWith("/api/vault/") ||
         input.mediaUrl.startsWith("/api/watch/image/") ||
-        input.mediaUrl.startsWith(gatewayPrefix))
+        gatewayPrefixes.some((prefix) => input.mediaUrl!.startsWith(prefix)))
         ? input.mediaUrl
         : undefined;
 

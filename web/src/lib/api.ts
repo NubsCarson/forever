@@ -1,3 +1,43 @@
+import {
+  activateStaticPlan,
+  blockStaticUserHandle,
+  cancelStaticCreatorSubscription,
+  claimStaticMyEarnings,
+  createStaticFeedPost,
+  createStaticPostComment,
+  createStaticSession,
+  createStaticVaultItem,
+  enableStaticOnChainMode,
+  exportStaticEncryptedKeyBackup,
+  fetchStaticBlockedHandles,
+  fetchStaticChatMessages,
+  fetchStaticChatOverview,
+  fetchStaticMyEarnings,
+  fetchStaticOnChainFeed,
+  fetchStaticPostComments,
+  fetchStaticProfile,
+  fetchStaticSession,
+  fetchStaticVault,
+  getAlternateGatewayMediaUrl,
+  getConfiguredGatewayUrls,
+  getCustomGatewayUrl,
+  getLastActiveGatewayUrl,
+  getStaticAuthConfig,
+  getStaticBillingPlans,
+  isStaticOnChainMode,
+  logoutStaticSession,
+  registerStaticDeviceChatKey,
+  sendStaticEncryptedDm,
+  setCustomGatewayUrl,
+  submitStaticModerationReport,
+  subscribeStaticCreator,
+  tipStaticProfile,
+  toggleStaticFeedLike,
+  toggleStaticFollowProfile,
+  unblockStaticUserHandle,
+  updateStaticAutoExtraUsage,
+  updateStaticMyProfile,
+} from './static-iq'
 import type {
   AuthConfigResponse,
   AuthSessionView,
@@ -31,11 +71,29 @@ import type {
   VaultItem,
 } from './types'
 
+export {
+  getAlternateGatewayMediaUrl,
+  getConfiguredGatewayUrls,
+  getCustomGatewayUrl,
+  getLastActiveGatewayUrl,
+  isStaticOnChainMode,
+  setCustomGatewayUrl,
+}
+
 const TOKEN_STORAGE_KEY = 'forever_session_token_v1'
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '')
 
+let backendProbeResolved: boolean | null = null
+let backendProbePromise: Promise<boolean> | null = null
+let cachedProbeAuthConfig: AuthConfigResponse | null = null
+
 export function resolveApiUrl(path: string): string {
-  if (!API_BASE_URL || /^https?:\/\//i.test(path) || path.startsWith('data:')) {
+  if (
+    !API_BASE_URL ||
+    /^https?:\/\//i.test(path) ||
+    path.startsWith('data:') ||
+    path.startsWith('blob:')
+  ) {
     return path
   }
   return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
@@ -66,6 +124,53 @@ export function setStoredToken(token: string | null) {
   } catch {
     // ignore storage restrictions
   }
+}
+
+async function resolveStaticMode(): Promise<boolean> {
+  if (isStaticOnChainMode()) return true
+  if (API_BASE_URL !== '') return false
+  if (backendProbeResolved !== null) return backendProbeResolved
+
+  if (!backendProbePromise) {
+    backendProbePromise = (async () => {
+      try {
+        const response = await fetch(resolveApiUrl('/api/auth/config'), {
+          credentials: 'include',
+        })
+        if (response.status === 404) {
+          enableStaticOnChainMode()
+          backendProbeResolved = true
+          return true
+        }
+        const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+        if (!contentType.includes('application/json')) {
+          enableStaticOnChainMode()
+          backendProbeResolved = true
+          return true
+        }
+        const parsed = (await response.json()) as Partial<AuthConfigResponse> | null
+        if (response.ok && parsed && typeof parsed.privyEnabled === 'boolean') {
+          cachedProbeAuthConfig = parsed as AuthConfigResponse
+          backendProbeResolved = false
+          return false
+        }
+        if (!response.ok) {
+          backendProbeResolved = false
+          return false
+        }
+        enableStaticOnChainMode()
+        backendProbeResolved = true
+        return true
+      } catch {
+        // Leave backend mode intact for transient network errors
+        return false
+      } finally {
+        backendProbePromise = null
+      }
+    })()
+  }
+
+  return backendProbePromise
 }
 
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -103,6 +208,14 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function fetchAuthConfig(): Promise<AuthConfigResponse> {
+  if (await resolveStaticMode()) {
+    return getStaticAuthConfig()
+  }
+  if (cachedProbeAuthConfig) {
+    const config = cachedProbeAuthConfig
+    cachedProbeAuthConfig = null
+    return config
+  }
   return apiRequest('/api/auth/config')
 }
 
@@ -111,6 +224,9 @@ export async function fetchSession(): Promise<{
   session: AuthSessionView | null
   billing: BillingUsageResponse | null
 }> {
+  if (await resolveStaticMode()) {
+    return fetchStaticSession()
+  }
   return apiRequest('/api/auth/session')
 }
 
@@ -124,6 +240,9 @@ export async function createSession(params: {
   session: AuthSessionView
   billing: BillingUsageResponse
 }> {
+  if (await resolveStaticMode()) {
+    return createStaticSession(params)
+  }
   const data = await apiRequest<{
     token: string
     session: AuthSessionView
@@ -148,6 +267,14 @@ export async function signInWithPrivy(params: {
   session: AuthSessionView
   billing: BillingUsageResponse
 }> {
+  if (await resolveStaticMode()) {
+    return createStaticSession({
+      handle: params.handle || '@explorer',
+      displayName: params.displayName,
+      dmPublicKeyHex: params.dmPublicKeyHex,
+      acceptedTerms: params.acceptedTerms,
+    })
+  }
   const data = await apiRequest<{
     token: string
     session: AuthSessionView
@@ -161,6 +288,11 @@ export async function signInWithPrivy(params: {
 }
 
 export async function logoutSession(): Promise<void> {
+  if (await resolveStaticMode()) {
+    logoutStaticSession()
+    setStoredToken(null)
+    return
+  }
   try {
     await apiRequest('/api/auth/logout', { method: 'POST' })
   } finally {
@@ -172,6 +304,9 @@ export async function fetchBillingPlans(): Promise<{
   plans: SubscriptionPlan[]
   creditPacks: ExtraCreditPack[]
 }> {
+  if (await resolveStaticMode()) {
+    return getStaticBillingPlans()
+  }
   return apiRequest('/api/billing/plans')
 }
 
@@ -179,6 +314,9 @@ export async function createStripeCheckout(params: {
   planId?: PlanId
   packId?: CreditPackId
 }): Promise<StripeCheckoutResponse> {
+  if (await resolveStaticMode()) {
+    throw new ApiError('Stripe checkout requires a connected Forever API server.', 503)
+  }
   return apiRequest('/api/billing/checkout', {
     method: 'POST',
     body: JSON.stringify(params),
@@ -189,6 +327,9 @@ export async function activateLocalPlan(planId: PlanId): Promise<{
   ok: true
   usage: BillingUsageResponse
 }> {
+  if (await resolveStaticMode()) {
+    return activateStaticPlan(planId)
+  }
   return apiRequest('/api/billing/apple-pay', {
     method: 'POST',
     body: JSON.stringify({ planId }),
@@ -199,6 +340,9 @@ export async function purchaseLocalCredits(packId: CreditPackId): Promise<{
   ok: true
   usage: BillingUsageResponse
 }> {
+  if (await resolveStaticMode()) {
+    throw new ApiError('Credit purchases require a connected Forever API server.', 503)
+  }
   return apiRequest('/api/billing/topup', {
     method: 'POST',
     body: JSON.stringify({ packId }),
@@ -209,19 +353,25 @@ export async function updateExtraUsagePreference(enabled: boolean): Promise<{
   ok: true
   usage: BillingUsageResponse
 }> {
+  if (await resolveStaticMode()) {
+    return updateStaticAutoExtraUsage(enabled)
+  }
   return apiRequest('/api/billing/extra-usage', {
     method: 'POST',
     body: JSON.stringify({ enabled }),
   })
 }
 
-export async function fetchFeed(): Promise<{
+export async function fetchFeed(forceRefresh = false): Promise<{
   items: FeedPostView[]
   liveCount: number
   source: string
   updatedAt: string
 }> {
-  return apiRequest('/api/feed')
+  if (await resolveStaticMode()) {
+    return fetchStaticOnChainFeed(forceRefresh)
+  }
+  return apiRequest(forceRefresh ? '/api/feed?refresh=1' : '/api/feed')
 }
 
 export async function createFeedPost(params: {
@@ -234,6 +384,9 @@ export async function createFeedPost(params: {
   usage: BillingUsageResponse
   receipt: RelayerReceipt
 }> {
+  if (await resolveStaticMode()) {
+    return createStaticFeedPost(params)
+  }
   return apiRequest('/api/feed', {
     method: 'POST',
     body: JSON.stringify(params),
@@ -245,14 +398,23 @@ export async function toggleFeedLike(postId: string): Promise<{
   likesCount: number
   likedByMe: boolean
 }> {
+  if (await resolveStaticMode()) {
+    return toggleStaticFeedLike(postId)
+  }
   return apiRequest(`/api/feed/${encodeURIComponent(postId)}/like`, { method: 'POST' })
 }
 
 export async function fetchMyEarnings(): Promise<CreatorEarningsResponse> {
+  if (await resolveStaticMode()) {
+    return fetchStaticMyEarnings()
+  }
   return apiRequest('/api/earnings/me')
 }
 
 export async function claimMyEarnings(): Promise<CreatorEarningsClaimResponse> {
+  if (await resolveStaticMode()) {
+    return claimStaticMyEarnings()
+  }
   return apiRequest('/api/earnings/claim', { method: 'POST' })
 }
 
@@ -261,6 +423,9 @@ export async function fetchPostComments(postId: string): Promise<{
   comments: FeedComment[]
   total: number
 }> {
+  if (await resolveStaticMode()) {
+    return fetchStaticPostComments(postId)
+  }
   return apiRequest(`/api/feed/${encodeURIComponent(postId)}/comments`)
 }
 
@@ -273,6 +438,9 @@ export async function createPostComment(
   usage: BillingUsageResponse
   receipt: RelayerReceipt
 }> {
+  if (await resolveStaticMode()) {
+    return createStaticPostComment(postId, body)
+  }
   return apiRequest(`/api/feed/${encodeURIComponent(postId)}/comments`, {
     method: 'POST',
     body: JSON.stringify({ body }),
@@ -280,6 +448,9 @@ export async function createPostComment(
 }
 
 export async function fetchProfile(handle: string): Promise<ProfileDetailResponse> {
+  if (await resolveStaticMode()) {
+    return fetchStaticProfile(handle)
+  }
   const clean = handle.trim().replace(/^@+/, '')
   return apiRequest(`/api/profiles/${encodeURIComponent(clean)}`)
 }
@@ -290,6 +461,9 @@ export async function updateMyProfile(
   profile: UserProfile
   session: AuthSessionView
 }> {
+  if (await resolveStaticMode()) {
+    return updateStaticMyProfile(input)
+  }
   return apiRequest('/api/profiles/me', {
     method: 'PUT',
     body: JSON.stringify(input),
@@ -297,6 +471,9 @@ export async function updateMyProfile(
 }
 
 export async function toggleFollowProfile(handle: string): Promise<FollowToggleResponse> {
+  if (await resolveStaticMode()) {
+    return toggleStaticFollowProfile(handle)
+  }
   const clean = handle.trim().replace(/^@+/, '')
   return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/follow`, { method: 'POST' })
 }
@@ -306,6 +483,9 @@ export async function tipProfile(
   amountCents: TipAmountCents,
   note?: string,
 ): Promise<TipProfileResponse> {
+  if (await resolveStaticMode()) {
+    return tipStaticProfile(handle, amountCents, note)
+  }
   const clean = handle.trim().replace(/^@+/, '')
   return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/tip`, {
     method: 'POST',
@@ -314,6 +494,9 @@ export async function tipProfile(
 }
 
 export async function subscribeToCreator(handle: string): Promise<CreatorSubscriptionResponse> {
+  if (await resolveStaticMode()) {
+    return subscribeStaticCreator(handle)
+  }
   const clean = handle.trim().replace(/^@+/, '')
   return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/subscribe`, {
     method: 'POST',
@@ -323,6 +506,9 @@ export async function subscribeToCreator(handle: string): Promise<CreatorSubscri
 export async function cancelCreatorSubscription(
   handle: string,
 ): Promise<CreatorSubscriptionResponse> {
+  if (await resolveStaticMode()) {
+    return cancelStaticCreatorSubscription(handle)
+  }
   const clean = handle.trim().replace(/^@+/, '')
   return apiRequest(`/api/profiles/${encodeURIComponent(clean)}/subscribe`, {
     method: 'DELETE',
@@ -335,6 +521,9 @@ export async function fetchChatOverview(): Promise<{
   contacts: ChatContact[]
   conversations: ChatConversationSummary[]
 }> {
+  if (await resolveStaticMode()) {
+    return fetchStaticChatOverview()
+  }
   return apiRequest('/api/chat')
 }
 
@@ -345,6 +534,9 @@ export async function registerDeviceChatKey(dmPublicKeyHex: string): Promise<{
   contacts: ChatContact[]
   conversations: ChatConversationSummary[]
 }> {
+  if (await resolveStaticMode()) {
+    return registerStaticDeviceChatKey(dmPublicKeyHex)
+  }
   return apiRequest('/api/chat/keys', {
     method: 'POST',
     body: JSON.stringify({ dmPublicKeyHex }),
@@ -355,6 +547,9 @@ export async function fetchChatMessages(peerHandle: string): Promise<{
   peer: ChatContact
   messages: ChatMessageRecord[]
 }> {
+  if (await resolveStaticMode()) {
+    return fetchStaticChatMessages(peerHandle)
+  }
   return apiRequest(`/api/chat/messages?peer=${encodeURIComponent(peerHandle)}`)
 }
 
@@ -365,6 +560,9 @@ export async function sendEncryptedDm(params: {
   message: ChatMessageRecord
   usage: BillingUsageResponse
 }> {
+  if (await resolveStaticMode()) {
+    return sendStaticEncryptedDm(params)
+  }
   return apiRequest('/api/chat/messages', {
     method: 'POST',
     body: JSON.stringify(params),
@@ -376,6 +574,9 @@ export async function fetchVault(): Promise<{
   totalBytes: number
   usage: BillingUsageResponse
 }> {
+  if (await resolveStaticMode()) {
+    return fetchStaticVault()
+  }
   return apiRequest('/api/vault')
 }
 
@@ -391,6 +592,9 @@ export async function createVaultItem(params: {
   usage: BillingUsageResponse
   receipt: RelayerReceipt
 }> {
+  if (await resolveStaticMode()) {
+    return createStaticVaultItem(params)
+  }
   return apiRequest('/api/vault', {
     method: 'POST',
     body: JSON.stringify(params),
@@ -398,6 +602,9 @@ export async function createVaultItem(params: {
 }
 
 export function vaultRawHref(rawUrl: string): string {
+  if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:')) {
+    return rawUrl
+  }
   const resolved = resolveApiUrl(rawUrl)
   const token = getStoredToken()
   if (!token) return resolved
@@ -408,6 +615,9 @@ export function vaultRawHref(rawUrl: string): string {
 export async function exportEncryptedKeyBackup(passphrase: string): Promise<{
   encryptedBackup: EncryptedKeyBackup
 }> {
+  if (await resolveStaticMode()) {
+    return exportStaticEncryptedKeyBackup(passphrase)
+  }
   return apiRequest('/api/account/advanced/export-encrypted', {
     method: 'POST',
     body: JSON.stringify({ passphrase }),
@@ -420,6 +630,9 @@ export async function submitModerationReport(params: {
   reason: ReportReason
   details?: string
 }): Promise<{ ok: true; report: ModerationReport }> {
+  if (await resolveStaticMode()) {
+    return submitStaticModerationReport(params)
+  }
   return apiRequest('/api/reports', {
     method: 'POST',
     body: JSON.stringify(params),
@@ -427,6 +640,9 @@ export async function submitModerationReport(params: {
 }
 
 export async function fetchBlockedHandles(): Promise<{ blockedHandles: string[] }> {
+  if (await resolveStaticMode()) {
+    return fetchStaticBlockedHandles()
+  }
   return apiRequest('/api/blocks')
 }
 
@@ -435,6 +651,9 @@ export async function blockUserHandle(handle: string): Promise<{
   blockedHandle: string
   blockedHandles: string[]
 }> {
+  if (await resolveStaticMode()) {
+    return blockStaticUserHandle(handle)
+  }
   const clean = handle.trim().replace(/^@+/, '')
   return apiRequest(`/api/blocks/${encodeURIComponent(clean)}`, { method: 'POST' })
 }
@@ -444,6 +663,9 @@ export async function unblockUserHandle(handle: string): Promise<{
   unblockedHandle: string
   blockedHandles: string[]
 }> {
+  if (await resolveStaticMode()) {
+    return unblockStaticUserHandle(handle)
+  }
   const clean = handle.trim().replace(/^@+/, '')
   return apiRequest(`/api/blocks/${encodeURIComponent(clean)}`, { method: 'DELETE' })
 }

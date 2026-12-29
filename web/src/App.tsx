@@ -36,6 +36,7 @@ import {
   fetchProfile,
   fetchSession,
   fetchVault,
+  isStaticOnChainMode,
   logoutSession,
   purchaseLocalCredits,
   registerDeviceChatKey,
@@ -105,6 +106,7 @@ export function App() {
   const [desktopMode, setDesktopMode] = useState<'phone' | 'full'>('phone')
 
   const [sessionBooting, setSessionBooting] = useState(true)
+  const [staticMode, setStaticMode] = useState(() => isStaticOnChainMode())
   const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null)
   const [navStack, setNavStack] = useState<NavOverlay[]>([])
   const [scrollToTopSignal, setScrollToTopSignal] = useState(0)
@@ -380,14 +382,28 @@ export function App() {
     [decryptRecords],
   )
 
-  const refreshFeed = useCallback(async () => {
+  const refreshFeed = useCallback(async (forceRefresh = false) => {
     try {
-      const feedRes = await fetchFeed()
+      const feedRes = await fetchFeed(forceRefresh)
       setPosts(feedRes.items)
     } finally {
       setFeedLoading(false)
     }
   }, [])
+
+  const handleGatewayChanged = useCallback(async () => {
+    setFeedLoading(true)
+    try {
+      const feedRes = await fetchFeed(true)
+      setPosts(feedRes.items)
+      showToast('IQ Gateway updated')
+      announce('IQ Gateway updated and live feed reloaded')
+    } catch {
+      showToast('Gateway saved. Could not refresh feed right now.')
+    } finally {
+      setFeedLoading(false)
+    }
+  }, [announce, showToast])
 
   useEffect(() => {
     let active = true
@@ -400,6 +416,8 @@ export function App() {
       ])
 
       if (!active) return
+
+      setStaticMode(isStaticOnChainMode())
 
       if (configResult.status === 'fulfilled') {
         setAuthConfig(configResult.value)
@@ -688,7 +706,8 @@ export function App() {
 
   const handleSharePost = useCallback(
     (post: FeedPostView) => {
-      const shareUrl = `${window.location.origin}/?post=${encodeURIComponent(post.id)}`
+      const basePath = `${window.location.origin}${window.location.pathname}`
+      const shareUrl = `${basePath}?post=${encodeURIComponent(post.id)}`
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         void navigator.clipboard.writeText(shareUrl).catch(() => {})
       }
@@ -704,7 +723,8 @@ export function App() {
         handleSharePost(target.post)
         return
       }
-      const shareUrl = `${window.location.origin}/?profile=${encodeURIComponent(target.profile.handle)}`
+      const basePath = `${window.location.origin}${window.location.pathname}`
+      const shareUrl = `${basePath}?profile=${encodeURIComponent(target.profile.handle)}`
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         void navigator.clipboard.writeText(shareUrl).catch(() => {})
       }
@@ -906,7 +926,10 @@ export function App() {
       tapHaptic('medium')
       setVaultItems((prev) => [res.item, ...prev])
       setUsage(res.usage)
-      setVaultSavedLabel(`${res.item.title} saved to Vault`)
+      const savedBanner = isStaticOnChainMode()
+        ? `${res.item.title} saved to Vault (SHA-256 ${res.item.sha256.slice(0, 12)})`
+        : `${res.item.title} saved to Vault`
+      setVaultSavedLabel(savedBanner)
       window.setTimeout(() => setVaultSavedLabel(null), 3200)
       announce(`${res.item.title} saved in Vault`)
     } catch (err) {
@@ -1104,10 +1127,12 @@ export function App() {
               session={session}
               usage={usage}
               blockedHandles={blockedHandles}
+              staticMode={staticMode}
               onOpenEditProfile={() => void handleOpenMyEditProfile()}
               onOpenBilling={() => openBilling('plans')}
               onOpenTerms={() => setTermsOpen(true)}
               onUnblockHandle={handleUnblockHandle}
+              onGatewayChanged={handleGatewayChanged}
               onSignOut={handleSignOut}
               onOpenChange={setSettingsOpen}
             />

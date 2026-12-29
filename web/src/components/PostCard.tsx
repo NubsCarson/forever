@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Film, Heart, Lock, MessageCircle, MoreHorizontal, Play, Share } from 'lucide-react'
-import { resolveApiUrl, vaultRawHref } from '@/lib/api'
+import { getAlternateGatewayMediaUrl, resolveApiUrl, vaultRawHref } from '@/lib/api'
 import type { FeedPostView } from '@/lib/types'
 import { UserAvatar } from './UserAvatar'
 
@@ -127,14 +127,62 @@ export function PostCard({
   onSubscribeCreator,
 }: PostCardProps) {
   const [subscribing, setSubscribing] = useState(false)
+  const [photoFailover, setPhotoFailover] = useState<{ from: string; to: string } | null>(null)
+  const [posterFailover, setPosterFailover] = useState<{ from: string; to: string } | null>(null)
+  const [videoFailover, setVideoFailover] = useState<{ from: string; to: string } | null>(null)
   const [failedPhotoSrc, setFailedPhotoSrc] = useState<string | null>(null)
   const [failedPosterSrc, setFailedPosterSrc] = useState<string | null>(null)
+  const [failedVideoSrc, setFailedVideoSrc] = useState<string | null>(null)
 
   const isLocked = Boolean(post.lockedForViewer)
   const hasTextContent = Boolean(post.subject?.trim() || post.body?.trim())
   const { videoSrc, posterSrc, photoSrc } = getPostMediaSources(post)
-  const showPhoto = Boolean(!isLocked && photoSrc && failedPhotoSrc !== photoSrc)
-  const showPoster = Boolean(!isLocked && posterSrc && failedPosterSrc !== posterSrc)
+  const activePhotoSrc =
+    photoSrc && photoFailover?.from === photoSrc ? photoFailover.to : photoSrc
+  const activePosterSrc =
+    posterSrc && posterFailover?.from === posterSrc ? posterFailover.to : posterSrc
+  const activeVideoSrc =
+    videoSrc && videoFailover?.from === videoSrc ? videoFailover.to : videoSrc
+
+  const showPhoto = Boolean(!isLocked && activePhotoSrc && failedPhotoSrc !== activePhotoSrc)
+  const showPoster = Boolean(!isLocked && activePosterSrc && failedPosterSrc !== activePosterSrc)
+  const videoFailed = Boolean(activeVideoSrc && failedVideoSrc === activeVideoSrc)
+
+  const handlePhotoError = () => {
+    if (!photoSrc || !activePhotoSrc) return
+    if (photoFailover?.from !== photoSrc) {
+      const alt = getAlternateGatewayMediaUrl(activePhotoSrc)
+      if (alt && alt !== activePhotoSrc) {
+        setPhotoFailover({ from: photoSrc, to: alt })
+        return
+      }
+    }
+    setFailedPhotoSrc(activePhotoSrc)
+  }
+
+  const handlePosterError = () => {
+    if (!posterSrc || !activePosterSrc) return
+    if (posterFailover?.from !== posterSrc) {
+      const alt = getAlternateGatewayMediaUrl(activePosterSrc)
+      if (alt && alt !== activePosterSrc) {
+        setPosterFailover({ from: posterSrc, to: alt })
+        return
+      }
+    }
+    setFailedPosterSrc(activePosterSrc)
+  }
+
+  const handleVideoError = () => {
+    if (!videoSrc || !activeVideoSrc) return
+    if (videoFailover?.from !== videoSrc) {
+      const alt = getAlternateGatewayMediaUrl(activeVideoSrc)
+      if (alt && alt !== activeVideoSrc) {
+        setVideoFailover({ from: videoSrc, to: alt })
+        return
+      }
+    }
+    setFailedVideoSrc(activeVideoSrc)
+  }
 
   const handleSubscribeClick = async () => {
     if (subscribing) return
@@ -248,22 +296,32 @@ export function PostCard({
             )}
 
             {/* Inline playable video OR photo attachment */}
-            {videoSrc ? (
+            {activeVideoSrc ? (
               <div className="mt-2.5 overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c]">
                 {isPlayingVideo ? (
                   <div className="relative aspect-video w-full bg-black">
-                    <video
-                      key={post.id}
-                      controls
-                      autoPlay
-                      playsInline
-                      preload="metadata"
-                      poster={showPoster ? posterSrc : undefined}
-                      src={videoSrc}
-                      className="h-full w-full object-contain"
-                    >
-                      <track kind="captions" label="English" />
-                    </video>
+                    {videoFailed ? (
+                      <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center">
+                        <Film className="size-7 text-[#71767b]" aria-hidden="true" />
+                        <p className="text-[13px] font-medium text-[#71767b]">
+                          Video stream unavailable from configured IQ gateways.
+                        </p>
+                      </div>
+                    ) : (
+                      <video
+                        key={`${post.id}:${activeVideoSrc}`}
+                        controls
+                        autoPlay
+                        playsInline
+                        preload="metadata"
+                        poster={showPoster ? activePosterSrc : undefined}
+                        src={activeVideoSrc}
+                        onError={handleVideoError}
+                        className="h-full w-full object-contain"
+                      >
+                        <track kind="captions" label="English" />
+                      </video>
+                    )}
                   </div>
                 ) : (
                   <button
@@ -275,12 +333,12 @@ export function PostCard({
                     aria-label={`Play ${post.videoTitle || 'video'}`}
                     className="group relative block aspect-video w-full overflow-hidden bg-[#16181c] text-left"
                   >
-                    {showPoster ? (
+                    {showPoster && activePosterSrc ? (
                       <img
-                        src={posterSrc}
+                        src={activePosterSrc}
                         alt={post.videoTitle || `Video by ${post.authorName}`}
                         loading="lazy"
-                        onError={() => setFailedPosterSrc(posterSrc ?? null)}
+                        onError={handlePosterError}
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                       />
                     ) : (
@@ -323,17 +381,17 @@ export function PostCard({
                   </button>
                 )}
               </div>
-            ) : showPhoto && photoSrc ? (
+            ) : showPhoto && activePhotoSrc ? (
               <button
                 type="button"
                 onClick={() => onOpenPost(post.id)}
                 className="mt-2.5 block w-full overflow-hidden rounded-2xl border border-[#2f3336] bg-[#16181c]"
               >
                 <img
-                  src={photoSrc}
+                  src={activePhotoSrc}
                   alt={post.subject || `Photo by ${post.authorName}`}
                   loading="lazy"
-                  onError={() => setFailedPhotoSrc(photoSrc)}
+                  onError={handlePhotoError}
                   className="max-h-[420px] w-full object-cover"
                 />
               </button>

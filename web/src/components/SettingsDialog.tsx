@@ -8,10 +8,18 @@ import {
   CreditCard,
   Download,
   FileText,
+  Globe,
   Lock,
+  RotateCcw,
   User,
 } from 'lucide-react'
-import { exportEncryptedKeyBackup } from '@/lib/api'
+import {
+  exportEncryptedKeyBackup,
+  getConfiguredGatewayUrls,
+  getCustomGatewayUrl,
+  isStaticOnChainMode,
+  setCustomGatewayUrl,
+} from '@/lib/api'
 import type { AuthSessionView, BillingUsageResponse, EncryptedKeyBackup } from '@/lib/types'
 import { OledSheet } from './OledSheet'
 import { UserAvatar } from './UserAvatar'
@@ -21,12 +29,22 @@ interface SettingsDialogProps {
   session: AuthSessionView | null
   usage: BillingUsageResponse | null
   blockedHandles: string[]
+  staticMode?: boolean
   onOpenEditProfile: () => void
   onOpenBilling: () => void
   onOpenTerms: () => void
   onUnblockHandle: (handle: string) => Promise<void>
+  onGatewayChanged?: () => Promise<void>
   onSignOut: () => Promise<void>
   onOpenChange: (open: boolean) => void
+}
+
+function formatGatewayHost(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).host
+  } catch {
+    return rawUrl
+  }
 }
 
 function triggerBackupDownload(backup: EncryptedKeyBackup, handle: string) {
@@ -47,14 +65,17 @@ export function SettingsDialog({
   session,
   usage,
   blockedHandles,
+  staticMode,
   onOpenEditProfile,
   onOpenBilling,
   onOpenTerms,
   onUnblockHandle,
+  onGatewayChanged,
   onSignOut,
   onOpenChange,
 }: SettingsDialogProps) {
   const passphraseId = useId()
+  const gatewayInputId = useId()
   const [subview, setSubview] = useState<'main' | 'backup' | 'blocked'>('main')
   const [unblockingHandle, setUnblockingHandle] = useState<string | null>(null)
   const [passphrase, setPassphrase] = useState('')
@@ -63,16 +84,76 @@ export function SettingsDialog({
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [signingOut, setSigningOut] = useState(false)
+  const [gatewayInput, setGatewayInput] = useState('')
+  const [gatewayPool, setGatewayPool] = useState<string[]>(() => getConfiguredGatewayUrls())
+  const [hasCustomGateway, setHasCustomGateway] = useState<boolean>(() =>
+    Boolean(getCustomGatewayUrl()),
+  )
+  const [savingGateway, setSavingGateway] = useState(false)
+  const [gatewayError, setGatewayError] = useState<string | null>(null)
+  const [gatewaySavedNotice, setGatewaySavedNotice] = useState<string | null>(null)
+
+  const inStaticMode = staticMode ?? isStaticOnChainMode()
 
   useEffect(() => {
-    if (!open) {
-      setSubview('main')
-      setPassphrase('')
-      setBackupFile(null)
-      setCopied(false)
-      setError(null)
+    if (open) {
+      const custom = getCustomGatewayUrl()
+      setGatewayInput(custom ?? '')
+      setHasCustomGateway(Boolean(custom))
+      setGatewayPool(getConfiguredGatewayUrls())
+      setGatewayError(null)
+      setGatewaySavedNotice(null)
+      return
     }
+    setSubview('main')
+    setPassphrase('')
+    setBackupFile(null)
+    setCopied(false)
+    setError(null)
   }, [open])
+
+  const handleSaveGateway = async (event: FormEvent) => {
+    event.preventDefault()
+    if (savingGateway) return
+    setGatewayError(null)
+    setGatewaySavedNotice(null)
+    setSavingGateway(true)
+    try {
+      const trimmed = gatewayInput.trim()
+      setCustomGatewayUrl(trimmed.length > 0 ? trimmed : null)
+      const updatedCustom = getCustomGatewayUrl()
+      setGatewayInput(updatedCustom ?? '')
+      setHasCustomGateway(Boolean(updatedCustom))
+      setGatewayPool(getConfiguredGatewayUrls())
+      if (onGatewayChanged) {
+        await onGatewayChanged()
+      }
+      setGatewaySavedNotice(updatedCustom ? 'Preferred gateway saved' : 'Default gateways restored')
+    } catch (err) {
+      setGatewayError(err instanceof Error ? err.message : 'Unable to update IQ Gateway URL.')
+    } finally {
+      setSavingGateway(false)
+    }
+  }
+
+  const handleResetGateway = async () => {
+    if (savingGateway) return
+    setGatewayError(null)
+    setGatewaySavedNotice(null)
+    setSavingGateway(true)
+    try {
+      setCustomGatewayUrl(null)
+      setGatewayInput('')
+      setHasCustomGateway(false)
+      setGatewayPool(getConfiguredGatewayUrls())
+      if (onGatewayChanged) {
+        await onGatewayChanged()
+      }
+      setGatewaySavedNotice('Default gateways restored')
+    } finally {
+      setSavingGateway(false)
+    }
+  }
 
   const handleDownloadBackup = async (event: FormEvent) => {
     event.preventDefault()
@@ -298,6 +379,94 @@ export function SettingsDialog({
                   </div>
                   <ChevronRight className="size-5 shrink-0 text-[#71767b]" aria-hidden="true" />
                 </button>
+
+                {/* IQ Gateway */}
+                <div className="flex items-start gap-3 px-4 py-4">
+                  <span className="mt-0.5 inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[#16181c] text-[#e7e9ea]">
+                    <Globe className="size-[18px]" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[15px] font-semibold text-[#e7e9ea]">IQ Gateway</p>
+                      {inStaticMode && (
+                        <span className="shrink-0 rounded-full bg-[#00ba7c]/15 px-2 py-0.5 text-[11px] font-semibold text-[#00ba7c]">
+                          Static On-Chain Mode
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="mt-1 text-[12.5px] leading-snug text-[#71767b]">
+                      Active multi-gateway failover pool for live Solana IQ feeds and media:
+                    </p>
+
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {gatewayPool.map((gw, idx) => (
+                        <span
+                          key={gw}
+                          className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium ${
+                            idx === 0
+                              ? 'border-[#1d9bf0]/50 bg-[#1d9bf0]/15 text-[#e7e9ea]'
+                              : 'border-[#2f3336] bg-[#16181c] text-[#71767b]'
+                          }`}
+                        >
+                          <span className="truncate">{formatGatewayHost(gw)}</span>
+                        </span>
+                      ))}
+                    </div>
+
+                    <form
+                      onSubmit={(e) => void handleSaveGateway(e)}
+                      className="mt-3 flex flex-col gap-2"
+                    >
+                      <label htmlFor={gatewayInputId} className="text-[12px] text-[#71767b]">
+                        Preferred IQ Gateway URL (optional override)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id={gatewayInputId}
+                          type="url"
+                          value={gatewayInput}
+                          onChange={(e) => {
+                            setGatewayInput(e.target.value)
+                            setGatewayError(null)
+                            setGatewaySavedNotice(null)
+                          }}
+                          placeholder={gatewayPool[0] ?? 'https://gateway.iqlabs.dev'}
+                          className="min-h-[38px] min-w-0 flex-1 rounded-xl border border-[#2f3336] bg-[#16181c] px-3 text-[13px] text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingGateway}
+                          className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-full bg-[#eff3f4] px-3.5 text-[12.5px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-45"
+                        >
+                          {savingGateway ? 'Saving...' : 'Save'}
+                        </button>
+                        {hasCustomGateway && (
+                          <button
+                            type="button"
+                            disabled={savingGateway}
+                            onClick={() => void handleResetGateway()}
+                            aria-label="Reset IQ Gateway URL to default pool"
+                            className="inline-flex size-[38px] shrink-0 items-center justify-center rounded-full border border-[#2f3336] bg-black text-[#e7e9ea] transition-colors hover:border-[#71767b] hover:bg-[#16181c] disabled:opacity-45"
+                          >
+                            <RotateCcw className="size-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+
+                      {gatewayError && (
+                        <p role="alert" className="text-[12px] font-medium text-[#f4212e]">
+                          {gatewayError}
+                        </p>
+                      )}
+                      {gatewaySavedNotice && (
+                        <p role="status" className="text-[12px] font-medium text-[#00ba7c]">
+                          {gatewaySavedNotice}
+                        </p>
+                      )}
+                    </form>
+                  </div>
+                </div>
 
                 {/* Privacy */}
                 <div className="flex items-start gap-3 px-4 py-4">

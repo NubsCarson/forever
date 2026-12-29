@@ -2,39 +2,61 @@ import fs from "node:fs";
 import type http from "node:http";
 import path from "node:path";
 import { Readable } from "node:stream";
+import {
+  DEFAULT_BLOCKCHAN_TABLE_ID,
+  DEFAULT_GLOBAL_FEED_TABLE_ID,
+  DEFAULT_IQ_GATEWAYS,
+  DEFAULT_SOLTUBE_TABLE_ID,
+  IQ_BLOCKCHAN_BOARDS,
+  fetchGatewayWithFailover,
+  fetchTableRowsWithFailover,
+  normalizeGatewayUrl,
+  parseGatewayList,
+} from "../shared/iq-gateway.js";
 import type { WatchVideo } from "../shared/types.js";
 import { formatBytesCompact } from "./billing.js";
 import { stripDashes } from "./storage.js";
 
 /**
  * Live Media Watch & Streaming Service:
- * - Hydrates real on-chain media from configurable IQ_GATEWAY_URL (default https://gateway.iqlabs.dev)
+ * - Hydrates real on-chain media from configurable IQ_GATEWAY_URLS / IQ_GATEWAY_URL failover pool
  *   using configurable IQ_SOLTUBE_TABLE_ID and IQ_BLOCKCHAN_TABLE_ID table IDs.
  * - Serves GET /api/watch/stream/:id (HTTP 200 & 206 Range) via optional local FOREVER_VIDEO_DIR
- *   file cache (<id>.mp4) or direct gateway Range proxy fallback.
+ *   file cache (<id>.mp4) or direct gateway Range proxy failover.
  * - Zero hardcoded mock videos or fake fallback catalogs.
  */
 
-const DEFAULT_GATEWAY_URL = "https://gateway.iqlabs.dev";
-const DEFAULT_GLOBAL_FEED_TABLE_ID = "3p1BeC2h2YeR51n4yGp4shv21P6QQ6q6phev2JDN54gA";
-const DEFAULT_SOLTUBE_TABLE_ID = "DUBycn9gVgKcptCKSWmVAUjBRuaVW9T5h8ja6ZsAouXz";
-const DEFAULT_BLOCKCHAN_TABLE_ID = "H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4";
+export const BLOCKCHAN_BOARDS = IQ_BLOCKCHAN_BOARDS;
 
-export const BLOCKCHAN_BOARDS: readonly { label: string; tableId: string }[] = [
-  { label: "/iq/", tableId: "JAiqEaJ9Af5hB7QCgBLkr5LkuYwxJubiEdccYJcNSAYp" },
-  { label: "/g/", tableId: "AiUC7hqdjGt4UJDwz7BYnrrPM2xgpEGr5b9sNngLSVsk" },
-  { label: "/biz/", tableId: "FFdPdkah2G3irzrdQGhmL6up2naffGhZLdHoujPEiobL" },
-  { label: "/a/", tableId: "AT8jAPwuQQqThvsxyqw7HRuCPR2LDY62rth6LNNsWdtm" },
-  { label: "/po/", tableId: "FbDqMFc4w4ggRL5oqNBQbZWX8Hi72kxWHhpRJQQfuN3f" },
-  { label: "/tranches/", tableId: "5KHWatsUBJDDvQ6ANCyGsEbEB3L4TtyKfg6oZUEpoyQ4" },
-];
+export function getGatewayPool(): string[] {
+  const single = normalizeGatewayUrl(process.env.IQ_GATEWAY_URL ?? "");
+  const rawList = process.env.IQ_GATEWAY_URLS;
+  const parsedList =
+    typeof rawList === "string" && rawList.trim().length > 0
+      ? parseGatewayList(rawList, [])
+      : [];
+
+  if (parsedList.length > 0) {
+    return single
+      ? parseGatewayList([single, ...parsedList].join(","))
+      : parsedList;
+  }
+
+  if (single) {
+    const isDefaultPeer = DEFAULT_IQ_GATEWAYS.some(
+      (gw) => gw.toLowerCase() === single.toLowerCase(),
+    );
+    if (isDefaultPeer) {
+      return parseGatewayList([single, ...DEFAULT_IQ_GATEWAYS].join(","));
+    }
+    return [single];
+  }
+
+  return parseGatewayList(undefined, DEFAULT_IQ_GATEWAYS);
+}
 
 export function getGatewayBaseUrl(): string {
-  const configured = process.env.IQ_GATEWAY_URL;
-  if (configured && configured.trim().length > 0) {
-    return configured.trim().replace(/\/+$/, "");
-  }
-  return DEFAULT_GATEWAY_URL;
+  return getGatewayPool()[0] ?? DEFAULT_IQ_GATEWAYS[0];
 }
 
 export function getGlobalFeedTableId(): string {
@@ -60,20 +82,32 @@ export const GATEWAY_FETCH_TIMEOUT_MS = 12_000;
 const SAFE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{3,128}$/;
 const SAFE_IMAGE_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{32,128}$/;
 
+function resolveGatewayCandidates(gatewayBase?: string): string[] {
+  const pool = getGatewayPool();
+  const normalized = gatewayBase ? normalizeGatewayUrl(gatewayBase) : null;
+  if (!normalized) {
+    return pool;
+  }
+  if (pool.some((gw) => gw.toLowerCase() === normalized.toLowerCase())) {
+    return parseGatewayList([normalized, ...pool].join(","));
+  }
+  if (DEFAULT_IQ_GATEWAYS.some((gw) => gw.toLowerCase() === normalized.toLowerCase())) {
+    return parseGatewayList([normalized, ...DEFAULT_IQ_GATEWAYS].join(","));
+  }
+  return [normalized];
+}
+
 export async function fetchGatewayTableRows(
   gatewayBase: string,
   tableId: string,
   limit: number,
 ): Promise<Record<string, unknown>[] | null> {
-  const url = `${gatewayBase}/table/${encodeURIComponent(tableId)}/rows?limit=${limit}`;
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(GATEWAY_FETCH_TIMEOUT_MS) });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { rows?: unknown } | null;
-    return Array.isArray(data?.rows) ? (data.rows as Record<string, unknown>[]) : [];
-  } catch {
-    return null;
-  }
+  const candidates = resolveGatewayCandidates(gatewayBase);
+  const result = await fetchTableRowsWithFailover(tableId, limit, {
+    gateways: candidates,
+    timeoutMs: GATEWAY_FETCH_TIMEOUT_MS,
+  });
+  return result ? result.rows : null;
 }
 
 function escapeXml(value: string): string {
@@ -298,26 +332,30 @@ export class WatchService {
       return;
     }
 
-    const upstreamUrl = `${getGatewayBaseUrl()}/media/${encodeURIComponent(id)}`;
+    const mediaPath = `/media/${encodeURIComponent(id)}`;
     const upstreamHeaders: Record<string, string> = {};
     if (typeof req.headers.range === "string" && req.headers.range.trim().length > 0) {
       upstreamHeaders.Range = req.headers.range;
     }
 
     try {
-      const upstreamRes = await fetch(upstreamUrl, {
-        method: method === "HEAD" ? "HEAD" : "GET",
-        headers: upstreamHeaders,
-        signal: AbortSignal.timeout(15_000),
+      const result = await fetchGatewayWithFailover(mediaPath, {
+        gateways: getGatewayPool(),
+        timeoutMs: 15_000,
+        init: {
+          method: method === "HEAD" ? "HEAD" : "GET",
+          headers: upstreamHeaders,
+        },
       });
 
-      if (!upstreamRes.ok && upstreamRes.status !== 206) {
-        res.statusCode = upstreamRes.status === 404 ? 404 : 502;
+      if (!result) {
+        res.statusCode = 502;
         res.setHeader("Content-Type", "application/json; charset=utf-8");
         res.end(JSON.stringify({ error: "Video stream unavailable" }));
         return;
       }
 
+      const upstreamRes = result.response;
       res.statusCode = upstreamRes.status;
       res.setHeader("Content-Type", upstreamRes.headers.get("content-type") || "video/mp4");
       res.setHeader("Accept-Ranges", upstreamRes.headers.get("accept-ranges") || "bytes");
@@ -426,48 +464,65 @@ export class WatchService {
     }
 
     const method = (req.method || "GET").toUpperCase();
-    const upstreamUrl = `${getGatewayBaseUrl()}/img/${encodeURIComponent(sig)}.png`;
+    const imgPath = `/img/${encodeURIComponent(sig)}.png`;
+    let remainingGateways = getGatewayPool();
+    let sawNonImage = false;
 
     try {
-      const upstreamRes = await fetch(upstreamUrl, {
-        method: method === "HEAD" ? "HEAD" : "GET",
-        signal: AbortSignal.timeout(GATEWAY_FETCH_TIMEOUT_MS),
-      });
+      while (remainingGateways.length > 0) {
+        const result = await fetchGatewayWithFailover(imgPath, {
+          gateways: remainingGateways,
+          timeoutMs: GATEWAY_FETCH_TIMEOUT_MS,
+          init: {
+            method: method === "HEAD" ? "HEAD" : "GET",
+          },
+        });
 
-      if (!upstreamRes.ok) {
-        res.statusCode = upstreamRes.status === 404 || upstreamRes.status === 400 ? 404 : 502;
-        res.setHeader("Content-Type", "application/json; charset=utf-8");
-        res.end(JSON.stringify({ error: "Image unavailable" }));
+        if (!result) {
+          break;
+        }
+
+        const upstreamRes = result.response;
+        const contentType = upstreamRes.headers.get("content-type") || "";
+        if (!contentType.toLowerCase().startsWith("image/")) {
+          sawNonImage = true;
+          upstreamRes.body?.cancel?.().catch(() => {});
+          const idx = remainingGateways.findIndex(
+            (gw) => gw.toLowerCase() === result.gateway.toLowerCase(),
+          );
+          remainingGateways = idx >= 0 ? remainingGateways.slice(idx + 1) : [];
+          continue;
+        }
+
+        res.statusCode = 200;
+        res.setHeader("Content-Type", contentType);
+        const contentLen = upstreamRes.headers.get("content-length");
+        if (contentLen) res.setHeader("Content-Length", contentLen);
+        res.setHeader("Cache-Control", "public, max-age=86400, immutable");
+        res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+
+        if (method === "HEAD" || !upstreamRes.body) {
+          res.end();
+          return;
+        }
+
+        const nodeStream = Readable.fromWeb(
+          upstreamRes.body as unknown as import("node:stream/web").ReadableStream,
+        );
+        nodeStream.on("error", () => {
+          if (!res.writableEnded) res.end();
+        });
+        nodeStream.pipe(res);
         return;
       }
 
-      const contentType = upstreamRes.headers.get("content-type") || "";
-      if (!contentType.toLowerCase().startsWith("image/")) {
-        res.statusCode = 502;
-        res.setHeader("Content-Type", "application/json; charset=utf-8");
-        res.end(JSON.stringify({ error: "Upstream response is not an image" }));
-        return;
-      }
-
-      res.statusCode = 200;
-      res.setHeader("Content-Type", contentType);
-      const contentLen = upstreamRes.headers.get("content-length");
-      if (contentLen) res.setHeader("Content-Length", contentLen);
-      res.setHeader("Cache-Control", "public, max-age=86400, immutable");
-      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-
-      if (method === "HEAD" || !upstreamRes.body) {
-        res.end();
-        return;
-      }
-
-      const nodeStream = Readable.fromWeb(
-        upstreamRes.body as unknown as import("node:stream/web").ReadableStream,
+      res.statusCode = 502;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(
+        JSON.stringify({
+          error: sawNonImage ? "Upstream response is not an image" : "Image unavailable",
+        }),
       );
-      nodeStream.on("error", () => {
-        if (!res.writableEnded) res.end();
-      });
-      nodeStream.pipe(res);
     } catch {
       res.statusCode = 502;
       res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -481,12 +536,13 @@ export class WatchService {
     updatedAt: string;
   }> {
     const now = Date.now();
-    const gatewayBase = getGatewayBaseUrl();
+    const gatewayPool = getGatewayPool();
+    const gatewayPoolKey = gatewayPool.join(",");
     const ttlMs = this.cachedSource === "offline" ? OFFLINE_CACHE_TTL_MS : CACHE_TTL_MS;
     if (
       !forceRefresh &&
       this.cachedVideos &&
-      this.cachedGatewayBase === gatewayBase &&
+      this.cachedGatewayBase === gatewayPoolKey &&
       now - this.lastFetchedAt < ttlMs
     ) {
       return {
@@ -496,12 +552,16 @@ export class WatchService {
       };
     }
 
-    if (!forceRefresh && this.inFlightCatalog && this.inFlightCatalog.gatewayBase === gatewayBase) {
+    if (
+      !forceRefresh &&
+      this.inFlightCatalog &&
+      this.inFlightCatalog.gatewayBase === gatewayPoolKey
+    ) {
       return this.inFlightCatalog.promise;
     }
 
-    const run = this.fetchWatchCatalogFromGateway(gatewayBase, now);
-    this.inFlightCatalog = { gatewayBase, promise: run };
+    const run = this.fetchWatchCatalogFromGateway(gatewayPool, gatewayPoolKey, now);
+    this.inFlightCatalog = { gatewayBase: gatewayPoolKey, promise: run };
     run.finally(() => {
       if (this.inFlightCatalog?.promise === run) {
         this.inFlightCatalog = null;
@@ -511,20 +571,32 @@ export class WatchService {
   }
 
   private async fetchWatchCatalogFromGateway(
-    gatewayBase: string,
+    gatewayPool: string[],
+    gatewayPoolKey: string,
     now: number,
   ): Promise<{
     videos: WatchVideo[];
     source: "live-gateway" | "offline";
     updatedAt: string;
   }> {
+    const fallbackGateway = gatewayPool[0] ?? DEFAULT_IQ_GATEWAYS[0];
 
     try {
-      const mediaBase = `${gatewayBase}/media`;
-      const [soltubeRowsRaw, blockchanRowsRaw] = await Promise.all([
-        fetchGatewayTableRows(gatewayBase, getSolTubeTableId(), 50),
-        fetchGatewayTableRows(gatewayBase, getBlockchanTableId(), 100),
+      const [soltubeRes, blockchanRes] = await Promise.all([
+        fetchTableRowsWithFailover(getSolTubeTableId(), 50, {
+          gateways: gatewayPool,
+          timeoutMs: GATEWAY_FETCH_TIMEOUT_MS,
+        }),
+        fetchTableRowsWithFailover(getBlockchanTableId(), 100, {
+          gateways: gatewayPool,
+          timeoutMs: GATEWAY_FETCH_TIMEOUT_MS,
+        }),
       ]);
+
+      const soltubeRowsRaw = soltubeRes ? soltubeRes.rows : null;
+      const blockchanRowsRaw = blockchanRes ? blockchanRes.rows : null;
+      const soltubeMediaBase = `${soltubeRes?.gateway || fallbackGateway}/media`;
+      const blockchanMediaBase = `${blockchanRes?.gateway || fallbackGateway}/media`;
 
       const bySig = new Map<string, WatchVideo>();
       const seenTitleKeys = new Set<string>();
@@ -573,7 +645,7 @@ export class WatchService {
           sizeBytes,
           sizeLabel: sizeBytes > 0 ? formatBytesCompact(sizeBytes) : "Stream",
           mime: "video/mp4",
-          streamUrl: `${mediaBase}/${src}`,
+          streamUrl: `${soltubeMediaBase}/${src}`,
           localStreamUrl: `/api/watch/stream/${src}`,
           posterUrl: `/api/watch/poster/${src}`,
           posterDataUrl:
@@ -664,7 +736,7 @@ export class WatchService {
           sizeBytes: bytes,
           sizeLabel: bytes > 0 ? formatBytesCompact(bytes) : "Stream",
           mime: mime || "video/mp4",
-          streamUrl: `${mediaBase}/${sourceSig}`,
+          streamUrl: `${blockchanMediaBase}/${sourceSig}`,
           localStreamUrl: `/api/watch/stream/${sourceSig}`,
           posterUrl: `/api/watch/poster/${sourceSig}`,
           signerAddress: signer,
@@ -683,7 +755,7 @@ export class WatchService {
         const list = Array.from(bySig.values());
         this.cachedVideos = list;
         this.cachedSource = "live-gateway";
-        this.cachedGatewayBase = gatewayBase;
+        this.cachedGatewayBase = gatewayPoolKey;
         this.lastFetchedAt = now;
         this.gatewayReachable = true;
         return {
@@ -698,7 +770,7 @@ export class WatchService {
 
     this.cachedVideos = [];
     this.cachedSource = "offline";
-    this.cachedGatewayBase = gatewayBase;
+    this.cachedGatewayBase = gatewayPoolKey;
     this.lastFetchedAt = now;
     this.gatewayReachable = false;
     return {

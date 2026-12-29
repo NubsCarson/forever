@@ -4,7 +4,8 @@ Forever is a mobile-first Progressive Web App (PWA), Capacitor 8 iOS/Android app
 
 ## Product Overview
 
-- **Feed & Media**: Hydrates live on-chain media from `IQ_GATEWAY_URL` (default `https://gateway.iqlabs.dev`, with configurable `IQ_GLOBAL_FEED_TABLE_ID`, `IQ_SOLTUBE_TABLE_ID`, and `IQ_BLOCKCHAN_TABLE_ID`) alongside posts published by authenticated users. Zero seeded personas, zero fake posts, zero inflated counts.
+- **Feed & Media**: Hydrates live on-chain media with automatic multi-gateway failover across `IQ_GATEWAY_URLS` / `IQ_GATEWAY_URL` (default pool: `https://gateway.solanainternet.com` and `https://gateway.iqlabs.dev`, using configurable `IQ_GLOBAL_FEED_TABLE_ID`, `IQ_SOLTUBE_TABLE_ID`, and `IQ_BLOCKCHAN_TABLE_ID`) alongside posts published by authenticated users. Zero seeded personas, zero fake posts, zero inflated counts.
+- **Static On-Chain IQ Mode**: Runs 100% live on GitHub Pages or IQ Git Pages with zero backend server, reading live IQ Global Feed, SolTube, and BlockChan boards directly from the multi-gateway pool with automatic image and video failover, instant on-device browsing (`@explorer`), Web Crypto SHA-256 Device Vault storage up to 5 MB, and customizable gateway controls in Settings.
 - **Chat**: SolChat-compatible, fail-closed peer-to-peer end-to-end encrypted messaging (X25519 key agreement + AES-256-GCM on device). The server stores ciphertext envelopes only and rejects plaintext payloads.
 - **Vault**: Save personal notes, photos, and files up to 5 MB with SHA-256 content verification and strict per-owner access control.
 - **Creator Tips & Subscriptions**: Direct profile tips ($2, $5, $10, $25) and monthly creator subscriptions ($2.99, $4.99, $9.99) with server-enforced subscriber-only posts, funded strictly from prepaid Extra Credits (90% creator / 10% platform fee).
@@ -38,9 +39,18 @@ Forever enforces a strict prepaid-only economic model with zero fronted storage 
 - **Production Broadcast Default (`FOREVER_DRY_RUN=false`)**: Fetches a recent blockhash from `SOLANA_RPC_URL`, dual-signs and verifies the Solana transaction, and broadcasts via JSON-RPC 2.0 `sendTransaction` (`encoding: "base64"`), routing through optional `IQLABS_SENDER_URL` first with automatic fallback to `SOLANA_RPC_URL`. Fails closed with HTTP `503` if `SOLANA_RPC_URL` is unset.
 - **Explicit Local Dry-Run (`FOREVER_DRY_RUN=true`)**: Runs local dual-signing and signature verification with zero network calls and zero real SOL spent, labeled `local-dry-run`.
 
+## Static On-Chain IQ Mode & Multi-Gateway Failover (GitHub Pages / IQ Git Pages)
+
+Forever works 100% live with zero backend server when deployed as a static site (GitHub Pages or IQ Git Pages). Both the Node backend (`server/watch.ts`, `server/feed.ts`) and the browser frontend (`web/src/lib/static-iq.ts`) share `shared/iq-gateway.ts` for automatic multi-gateway failover:
+
+- **Default Gateway Pool**: `https://gateway.solanainternet.com` with automatic failover to `https://gateway.iqlabs.dev` on network errors, timeouts, `404`, `408`, `415`, `429`, `451`, or `5xx` responses, plus automatic one-shot image and video failover in `PostCard.tsx`.
+- **Activation**: Enabled automatically on `npm run build:pages` (`VITE_PAGES_BUILD=1 VITE_STATIC_PAGES=1`) when `VITE_API_BASE_URL` is unset, or via runtime fallback detection if `VITE_API_BASE_URL` is empty and `/api/auth/config` returns `404` or non-JSON.
+- **Custom Gateway Override**: Visitors can inspect the active gateway pool and save or reset a preferred IQ Gateway URL inside **Settings -> IQ Gateway** (stored locally in `localStorage` under `forever_iq_gateway_v1`). Build-time defaults can also be set via `VITE_IQ_GATEWAY_URL` or `VITE_IQ_GATEWAY_URLS`.
+- **GitHub Pages Workflow**: `.github/workflows/pages.yml` runs `npm run typecheck`, `npm --prefix web run build`, `npm test`, and `npm run build:pages`, then deploys `web/dist` via `actions/deploy-pages@v4` to `https://<YOUR_GITHUB_USER>.github.io/<YOUR_REPO>/`.
+
 ## Hybrid Production Deployment (IQ Git Pages + Akash API + Mobile)
 
-Forever separates the static OLED frontend from the stateful API backend so you can host the UI permanently on-chain while running the Node.js API on decentralized compute:
+Forever also separates the static OLED frontend from the stateful API backend so you can host the UI permanently on-chain while running the Node.js API on decentralized compute:
 
 ### 1. Akash Backend API (Docker + Persistent `/app/data`)
 
@@ -60,15 +70,21 @@ cp .env.example .env
 docker compose up --build
 ```
 
-### 2. Static Frontend on IQ Git Pages (`forever.sol.site`)
+### 2. Static Frontend on GitHub Pages or IQ Git Pages (`forever.sol.site`)
 
-Build a relative-asset static bundle (`base: './'`) pointed at your deployed Akash API origin:
+For a zero-backend Static On-Chain IQ Mode bundle (`base: './'`):
+
+```bash
+npm run build:pages
+```
+
+To point the same static bundle at a deployed Akash API backend instead:
 
 ```bash
 VITE_API_BASE_URL=https://<YOUR_API_DOMAIN> npm run build:pages
 ```
 
-Publish the resulting `web/dist` directory as your IQ Git Pages site (`forever.sol.site`). All API requests route cleanly to `VITE_API_BASE_URL` while static assets resolve relative to the bundle root.
+Publish the resulting `web/dist` directory to GitHub Pages or your IQ Git Pages site (`forever.sol.site`). Static assets resolve relative to the bundle root (`./assets/`).
 
 ### 3. Native Capacitor iOS & Android
 

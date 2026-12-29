@@ -342,7 +342,6 @@ describe("Installable Mobile PWA Assets, Clean-Clone Boot & Repo Hygiene", () =>
       ["ga", "ge"].join(""),
       ["Spar", "kles"].join(""),
       ["JSk", "etto"].join(""),
-      ["solanain", "ternet"].join(""),
     ];
     const personalRe = new RegExp(blockedTerms.map((t) => t.replace(/\./g, "\\.")).join("|"), "i");
     const macHomeRe = new RegExp(["/Us", "ers/"].join(""));

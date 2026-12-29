@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Check, CreditCard, ExternalLink, FileText, Lock, Plus } from 'lucide-react'
-import { vaultRawHref } from '@/lib/api'
+import { isStaticOnChainMode, vaultRawHref } from '@/lib/api'
 import type { AuthSessionView, BillingUsageResponse, VaultItem } from '@/lib/types'
 
 interface VaultTabProps {
@@ -33,6 +33,7 @@ export function VaultTab({
   const [kindFilter, setKindFilter] = useState<'all' | 'note' | 'photo' | 'file'>('all')
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({})
 
+  const staticMode = isStaticOnChainMode()
   const isSubscribed = Boolean(usage?.isSubscribed)
   const usagePercent = Math.max(0, Math.min(100, usage?.usagePercent ?? 0))
   const filteredItems =
@@ -57,7 +58,45 @@ export function VaultTab({
       style={{ paddingTop: 'max(0.875rem, env(safe-area-inset-top, 0px))' }}
     >
       {/* Plan & Usage Card */}
-      {!session ? null : !isSubscribed ? (
+      {!session ? null : staticMode ? (
+        <section
+          aria-label="Device Vault"
+          className="rounded-2xl border border-[#2f3336] bg-[#16181c] p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-baseline gap-1.5">
+              <h2 className="truncate text-[16px] leading-tight font-bold tracking-tight text-[#e7e9ea]">
+                Device Vault
+              </h2>
+              <span className="shrink-0 text-[12.5px] text-[#71767b]">On-Device</span>
+            </div>
+
+            <span className="shrink-0 text-[13px] font-bold text-[#e7e9ea] tabular-nums">
+              {usagePercent}% used
+            </span>
+          </div>
+
+          <div
+            role="progressbar"
+            aria-label="Device Vault usage percentage"
+            aria-valuenow={usagePercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#2f3336]"
+          >
+            <div
+              className={`h-full rounded-full transition-[width] duration-300 ${
+                usagePercent >= 90 ? 'bg-[#1d9bf0]' : 'bg-[#eff3f4]'
+              }`}
+              style={{ width: usagePercent > 0 ? `max(6px, ${usagePercent}%)` : '0%' }}
+            />
+          </div>
+
+          <p className="mt-2 text-[12.5px] leading-snug text-[#71767b]">
+            Saved locally in this browser with Web Crypto SHA-256 checks.
+          </p>
+        </section>
+      ) : !isSubscribed ? (
         <section
           aria-label="Subscribe to Forever"
           className="rounded-2xl border border-[#2f3336] bg-[#16181c] p-4 text-[#e7e9ea]"
