@@ -1,4 +1,7 @@
 import crypto from "node:crypto";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import { contract, setRpcUrl, utils, writer } from "@iqlabs-official/solana-sdk";
+import { DEFAULT_IQ_GATEWAYS, normalizeGatewayUrl } from "../shared/iq-gateway.js";
 import type { RelayerReceipt } from "../shared/types.js";
 import { decodeBase58, encodeBase58 } from "./base58.js";
 import {
@@ -7,19 +10,28 @@ import {
   StewardPolicyEngine,
   verifyEd25519SignatureHex,
 } from "./steward.js";
+import { getGatewayPool } from "./watch.js";
 
 /**
  * Gasless Solana Sponsor Relayer.
  *
- * - Builds real binary Solana Legacy Transaction wire envelopes targeting the IQLabs Code-In
- *   program (9KLLchQVJpGkw4jPuUmnvqESdR7mtNCYr3qS4iQLabs).
- * - Uses the treasury sponsor Ed25519 keypair as Account 0 (fee payer), so user wallets need 0 SOL.
- * - Signs with BOTH treasury sponsor and user's sealed Steward vault (only when Steward policy allows).
- * - Cryptographically verifies both Ed25519 signatures over the exact serialized Solana message.
- * - Production default (FOREVER_DRY_RUN !== "true"): requires SOLANA_RPC_URL and broadcasts via
- *   Solana JSON-RPC 2.0 (routing through optional IQLABS_SENDER_URL first with automatic fallback
- *   to SOLANA_RPC_URL). Fails closed with HTTP 503 if SOLANA_RPC_URL is unset.
- * - Explicit FOREVER_DRY_RUN=true mode: runs local dual-sign + verify with 0 network calls.
+ * - Steward policy gate ALWAYS runs first (denying non-allowlisted programs, inactive
+ *   subscriptions, over-quota saves, and SOL transfers fail-closed before touching Solana).
+ * - Uses the treasury sponsor Ed25519 keypair as fee payer so user wallets need 0 SOL.
+ * - Live broadcast mode (FOREVER_DRY_RUN=false + SOLANA_RPC_URL):
+ *   - Real IQ SDK writes via @iqlabs-official/solana-sdk + @solana/web3.js when real content
+ *     (feedRow or payloadText/payloadBytesRaw) is supplied:
+ *     - feed.post / feed.comment: writer.writeRow into iq6900-codein-feed-v1 / global-feed
+ *       (PDA 3p1BeC2h2YeR51n4yGp4shv21P6QQ6q6phev2JDN54gA) with [userInventoryPda], followed by
+ *       best-effort POST <gateway>/table/<feedTablePda>/notify across the gateway pool.
+ *     - vault.upload / dm.send / profile.update: writer.codeIn with sponsor Keypair.
+ *     - Routes sendTransaction through optional IQLABS_SENDER_URL first with automatic fallback
+ *       to SOLANA_RPC_URL. Fails closed with HTTP 503 if SOLANA_RPC_URL or
+ *       FOREVER_SPONSOR_SECRET_KEY is unset.
+ *   - Legacy raw-envelope JSON-RPC fallback path when no content payload is passed (used by
+ *     local JSON-RPC relay tests).
+ * - Explicit FOREVER_DRY_RUN=true mode: runs deterministic local dual-sign + Ed25519 verify
+ *   with 0 network calls and 0 SOL spent.
  */
 
 export const SOL_PER_MIB = 0.0022;
@@ -27,6 +39,94 @@ export const LAMPORTS_PER_SOL = 1_000_000_000;
 export const LAMPORTS_PER_MIB = Math.round(SOL_PER_MIB * LAMPORTS_PER_SOL);
 export const IQ_CHUNK_BYTES = 900;
 const BASE_TX_FEE_LAMPORTS = 5_000;
+
+export const IQ_FEED_DB_ROOT_LABEL = "iq6900-codein-feed-v1";
+export const IQ_FEED_TABLE_LABEL = "global-feed";
+export const IQ_GLOBAL_FEED_TABLE_PDA = "3p1BeC2h2YeR51n4yGp4shv21P6QQ6q6phev2JDN54gA";
+
+export interface IqFeedTargets {
+  programId: PublicKey;
+  dbRootSeed: Buffer;
+  feedSeed: Buffer;
+  dbRootPda: PublicKey;
+  feedTablePda: PublicKey;
+  userInventoryPda: PublicKey;
+}
+
+export interface IqSdkWriterAdapter {
+  writeRow: (
+    connection: Connection,
+    signer: Keypair,
+    dbRootSeed: Uint8Array | string,
+    tableSeed: Uint8Array | string,
+    rowJson: string,
+    skipConfirmation?: boolean,
+    remainingAccounts?: PublicKey[],
+  ) => Promise<string>;
+  codeIn: (
+    input: { connection: Connection; signer: Keypair },
+    data: string | string[],
+    filename?: string,
+    method?: number,
+    filetype?: string,
+  ) => Promise<string>;
+}
+
+const DEFAULT_IQ_SDK_WRITER: IqSdkWriterAdapter = {
+  writeRow: (
+    connection,
+    signer,
+    dbRootSeed,
+    tableSeed,
+    rowJson,
+    skipConfirmation,
+    remainingAccounts,
+  ) =>
+    writer.writeRow(
+      connection,
+      signer,
+      dbRootSeed,
+      tableSeed,
+      rowJson,
+      skipConfirmation,
+      remainingAccounts,
+    ),
+  codeIn: (input, data, filename, method, filetype) =>
+    writer.codeIn(input, data, filename, method, filetype),
+};
+
+export function getDefaultGatewayPool(): string[] {
+  const pool = getGatewayPool();
+  return pool.length > 0 ? pool : [...DEFAULT_IQ_GATEWAYS];
+}
+
+export function getIqFeedTargets(authorAddress: string): IqFeedTargets {
+  const programId = contract.createInstructionBuilder().programId;
+  if (programId.toBase58() !== IQ_CODE_IN_PROGRAM_ID) {
+    throw new Error(
+      `IQ SDK programId mismatch: got ${programId.toBase58()}, expected ${IQ_CODE_IN_PROGRAM_ID}`,
+    );
+  }
+  const dbRootSeed = utils.toSeedBytes(IQ_FEED_DB_ROOT_LABEL);
+  const feedSeed = utils.toSeedBytes(IQ_FEED_TABLE_LABEL);
+  const dbRootPda = contract.getDbRootPda(dbRootSeed, programId);
+  const feedTablePda = contract.getTablePda(dbRootPda, feedSeed, programId);
+  if (feedTablePda.toBase58() !== IQ_GLOBAL_FEED_TABLE_PDA) {
+    throw new Error(
+      `IQ Global Feed table PDA mismatch: got ${feedTablePda.toBase58()}, expected ${IQ_GLOBAL_FEED_TABLE_PDA}`,
+    );
+  }
+  const authorPubkey = new PublicKey(authorAddress);
+  const userInventoryPda = contract.getUserInventoryPda(authorPubkey, programId);
+  return {
+    programId,
+    dbRootSeed,
+    feedSeed,
+    dbRootPda,
+    feedTablePda,
+    userInventoryPda,
+  };
+}
 
 export function estimateCodeInRentLamports(payloadBytes: number): {
   chunkCount: number;
@@ -159,9 +259,28 @@ export function verifySerializedSolanaTx(serializedTxBase64: string): {
   };
 }
 
+function buildKeypairMaterialFromSeed(seed: Buffer, configured: boolean): {
+  privateKey: crypto.KeyObject;
+  publicRaw: Uint8Array;
+  solanaKeypair: Keypair;
+  configured: boolean;
+} {
+  const solanaKeypair = Keypair.fromSeed(new Uint8Array(seed));
+  const pkcs8 = Buffer.concat([ED25519_PKCS8_PREFIX, seed]);
+  const privateKey = crypto.createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" });
+  const publicKey = crypto.createPublicKey(privateKey);
+  const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
+  const publicRaw = new Uint8Array(spki.subarray(spki.length - 32));
+  seed.fill(0);
+  pkcs8.fill(0);
+  return { privateKey, publicRaw, solanaKeypair, configured };
+}
+
 function loadSponsorKeypair(secretRaw?: string | null): {
   privateKey: crypto.KeyObject;
   publicRaw: Uint8Array;
+  solanaKeypair: Keypair;
+  configured: boolean;
 } {
   const trimmed = (secretRaw || "").trim();
   if (trimmed.length > 0) {
@@ -169,32 +288,55 @@ function loadSponsorKeypair(secretRaw?: string | null): {
     if (/^[0-9a-f]{64}$/i.test(trimmed)) {
       seed = Buffer.from(trimmed, "hex");
     } else if (/^[0-9a-f]{128}$/i.test(trimmed)) {
-      seed = Buffer.from(trimmed.slice(0, 64), "hex");
+      const full = Buffer.from(trimmed, "hex");
+      try {
+        Keypair.fromSecretKey(new Uint8Array(full));
+        seed = Buffer.from(full.subarray(0, 32));
+      } catch {
+        seed = null;
+      } finally {
+        full.fill(0);
+      }
+    } else if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (
+          Array.isArray(parsed) &&
+          (parsed.length === 32 || parsed.length === 64) &&
+          parsed.every((n) => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 255)
+        ) {
+          const bytes = Uint8Array.from(parsed);
+          if (bytes.length === 64) {
+            Keypair.fromSecretKey(bytes);
+          }
+          seed = Buffer.from(bytes.slice(0, 32));
+          bytes.fill(0);
+        }
+      } catch {
+        seed = null;
+      }
     } else {
       try {
         const decoded = decodeBase58(trimmed);
-        if (decoded.length === 32 || decoded.length === 64) {
+        if (decoded.length === 32) {
+          seed = Buffer.from(decoded);
+        } else if (decoded.length === 64) {
+          Keypair.fromSecretKey(decoded);
           seed = Buffer.from(decoded.slice(0, 32));
         }
       } catch {
-        // Invalid secret format falls through to throw below
+        seed = null;
       }
     }
     if (!seed || seed.length !== 32) {
-      throw new Error("Invalid FOREVER_SPONSOR_SECRET_KEY (expected 32-byte hex or Base58 Ed25519 key)");
+      throw new Error(
+        "Invalid FOREVER_SPONSOR_SECRET_KEY (expected 32/64-byte hex, Base58, or JSON byte array Ed25519 key)",
+      );
     }
-    const pkcs8 = Buffer.concat([ED25519_PKCS8_PREFIX, seed]);
-    const privateKey = crypto.createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" });
-    const publicKey = crypto.createPublicKey(privateKey);
-    const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
-    seed.fill(0);
-    pkcs8.fill(0);
-    return { privateKey, publicRaw: new Uint8Array(spki.subarray(spki.length - 32)) };
+    return buildKeypairMaterialFromSeed(seed, true);
   }
 
-  const kp = crypto.generateKeyPairSync("ed25519");
-  const spki = kp.publicKey.export({ format: "der", type: "spki" }) as Buffer;
-  return { privateKey: kp.privateKey, publicRaw: new Uint8Array(spki.subarray(spki.length - 32)) };
+  return buildKeypairMaterialFromSeed(crypto.randomBytes(32), false);
 }
 
 async function solanaJsonRpc(
@@ -236,14 +378,113 @@ async function solanaJsonRpc(
   }
 }
 
+function createSenderAwareConnection(
+  rpcUrl: string,
+  iqSenderUrl: string | null,
+  onEndpointUsed: (endpoint: "iq-sender" | "solana-rpc") => void,
+): Connection {
+  setRpcUrl(rpcUrl);
+  if (!iqSenderUrl) {
+    onEndpointUsed("solana-rpc");
+    return new Connection(rpcUrl, "confirmed");
+  }
+
+  const senderFetch: typeof fetch = async (input, init) => {
+    const bodyStr = typeof init?.body === "string" ? init.body : null;
+    let isSendTx = false;
+    if (bodyStr) {
+      try {
+        const parsed = JSON.parse(bodyStr) as { method?: unknown };
+        isSendTx = parsed?.method === "sendTransaction";
+      } catch {
+        isSendTx = false;
+      }
+    }
+
+    if (isSendTx) {
+      try {
+        const senderRes = await fetch(iqSenderUrl, init);
+        if (senderRes.ok) {
+          const clone = senderRes.clone();
+          try {
+            const json = (await clone.json()) as { result?: unknown; error?: unknown };
+            if (!json.error && typeof json.result === "string" && json.result.length >= 32) {
+              onEndpointUsed("iq-sender");
+              return senderRes;
+            }
+          } catch {
+            // Malformed sender response falls back to SOLANA_RPC_URL
+          }
+        }
+      } catch {
+        // Sender timeout/network error falls back to SOLANA_RPC_URL
+      }
+      onEndpointUsed("solana-rpc");
+    }
+
+    return fetch(input, init);
+  };
+
+  return new Connection(rpcUrl, {
+    commitment: "confirmed",
+    fetch: senderFetch,
+  });
+}
+
+async function notifyGatewaysForFeedRow(
+  feedTablePda: string,
+  txSignature: string,
+  row: { kind: string; body: string; who: string },
+  gateways: readonly string[],
+): Promise<void> {
+  const normalized = gateways
+    .map((gw) => normalizeGatewayUrl(gw))
+    .filter((gw): gw is string => Boolean(gw));
+  if (normalized.length === 0) return;
+
+  await Promise.allSettled(
+    normalized.map((gateway) =>
+      fetch(`${gateway}/table/${encodeURIComponent(feedTablePda)}/notify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ txSignature, row }),
+        signal: AbortSignal.timeout(4_000),
+      }),
+    ),
+  );
+}
+
+function isTextLikeContentType(contentType?: string): boolean {
+  if (!contentType) return true;
+  const lower = contentType.toLowerCase();
+  return lower.startsWith("text/") || lower.includes("json") || lower.includes("xml");
+}
+
+function defaultFilenameForAction(action: string, contentType?: string): string {
+  if (action === "dm.send") return "dm-envelope.json";
+  if (action === "profile.update") return "profile.json";
+  if (contentType?.toLowerCase().includes("png")) return "vault-item.png";
+  if (contentType?.toLowerCase().includes("jpeg") || contentType?.toLowerCase().includes("jpg")) {
+    return "vault-item.jpg";
+  }
+  if (contentType?.toLowerCase().includes("webp")) return "vault-item.webp";
+  if (contentType?.toLowerCase().startsWith("text/")) return "vault-note.txt";
+  return "vault-item.bin";
+}
+
 export class GaslessSponsorRelayer {
   private readonly sponsorPrivKey: crypto.KeyObject;
   private readonly sponsorPubRaw: Uint8Array;
+  private readonly sponsorSolanaKeypair: Keypair;
+  private readonly sponsorKeyConfigured: boolean;
   public readonly sponsorAddress: string;
   private readonly steward: StewardPolicyEngine;
   private readonly explicitDryRun?: boolean;
   private readonly explicitSolanaRpcUrl?: string | null;
   private readonly explicitIqSenderUrl?: string | null;
+  private readonly sdkWriter: IqSdkWriterAdapter;
+  private readonly explicitGatewayPool?: readonly string[];
+  private readonly broadcastMode: "auto" | "iq-sdk" | "raw-envelope";
   private dryRunCounter = 0;
 
   constructor(
@@ -253,12 +494,18 @@ export class GaslessSponsorRelayer {
       solanaRpcUrl?: string | null;
       iqSenderUrl?: string | null;
       sponsorSecretKey?: string | null;
+      sdkWriter?: IqSdkWriterAdapter;
+      gatewayPool?: readonly string[];
+      broadcastMode?: "auto" | "iq-sdk" | "raw-envelope";
     },
   ) {
     this.steward = steward;
     this.explicitDryRun = options?.dryRun;
     this.explicitSolanaRpcUrl = options?.solanaRpcUrl;
     this.explicitIqSenderUrl = options?.iqSenderUrl;
+    this.sdkWriter = options?.sdkWriter ?? DEFAULT_IQ_SDK_WRITER;
+    this.explicitGatewayPool = options?.gatewayPool;
+    this.broadcastMode = options?.broadcastMode ?? "auto";
 
     const kp = loadSponsorKeypair(
       options?.sponsorSecretKey !== undefined
@@ -267,6 +514,8 @@ export class GaslessSponsorRelayer {
     );
     this.sponsorPrivKey = kp.privateKey;
     this.sponsorPubRaw = kp.publicRaw;
+    this.sponsorSolanaKeypair = kp.solanaKeypair;
+    this.sponsorKeyConfigured = kp.configured;
     this.sponsorAddress = encodeBase58(this.sponsorPubRaw);
   }
 
@@ -291,6 +540,10 @@ export class GaslessSponsorRelayer {
         ? this.explicitIqSenderUrl
         : process.env.IQLABS_SENDER_URL;
     return raw && raw.trim().length > 0 ? raw.trim() : null;
+  }
+
+  public hasConfiguredSponsorKey(): boolean {
+    return this.sponsorKeyConfigured;
   }
 
   public isBroadcastConfigured(): boolean {
@@ -430,6 +683,107 @@ export class GaslessSponsorRelayer {
     };
   }
 
+  private async writeViaIqSdk(params: {
+    action: string;
+    authorAddress: string;
+    rpcUrl: string;
+    iqSenderUrl: string | null;
+    payloadText?: string;
+    payloadBytesRaw?: Buffer;
+    filename?: string;
+    contentType?: string;
+    feedRow?: { kind: string; body: string; authorHandle?: string };
+  }): Promise<
+    | { ok: true; txSignature: string; endpoint: "iq-sender" | "solana-rpc" }
+    | { ok: false; statusCode: number; error: string }
+  > {
+    let endpointUsed: "iq-sender" | "solana-rpc" = "solana-rpc";
+    const connection = createSenderAwareConnection(params.rpcUrl, params.iqSenderUrl, (ep) => {
+      endpointUsed = ep;
+    });
+
+    try {
+      if ((params.action === "feed.post" || params.action === "feed.comment") && params.feedRow) {
+        const targets = getIqFeedTargets(params.authorAddress);
+        const rowObject = {
+          kind: params.feedRow.kind,
+          body: params.feedRow.body,
+          who: params.authorAddress,
+        };
+        const rowJson = JSON.stringify(rowObject);
+        const txSignature = await this.sdkWriter.writeRow(
+          connection,
+          this.sponsorSolanaKeypair,
+          targets.dbRootSeed,
+          targets.feedSeed,
+          rowJson,
+          false,
+          [targets.userInventoryPda],
+        );
+        if (!txSignature || typeof txSignature !== "string") {
+          return { ok: false, statusCode: 502, error: "IQ SDK writeRow returned empty signature" };
+        }
+        await notifyGatewaysForFeedRow(
+          targets.feedTablePda.toBase58(),
+          txSignature,
+          rowObject,
+          this.explicitGatewayPool ?? getDefaultGatewayPool(),
+        );
+        return { ok: true, txSignature, endpoint: endpointUsed };
+      }
+
+      const content =
+        typeof params.payloadText === "string" && params.payloadText.length > 0
+          ? params.payloadText
+          : params.payloadBytesRaw && params.payloadBytesRaw.length > 0
+            ? isTextLikeContentType(params.contentType)
+              ? params.payloadBytesRaw.toString("utf8")
+              : params.payloadBytesRaw.toString("base64")
+            : params.feedRow
+              ? JSON.stringify({
+                  kind: params.feedRow.kind,
+                  body: params.feedRow.body,
+                  who: params.authorAddress,
+                })
+              : "";
+
+      if (!content) {
+        return {
+          ok: false,
+          statusCode: 400,
+          error: "Missing payload content for on-chain inscription",
+        };
+      }
+
+      const filename =
+        params.filename && params.filename.trim().length > 0
+          ? params.filename.trim()
+          : defaultFilenameForAction(params.action, params.contentType);
+      const contentType =
+        params.contentType && params.contentType.trim().length > 0
+          ? params.contentType.trim()
+          : "text/plain";
+
+      const txSignature = await this.sdkWriter.codeIn(
+        { connection, signer: this.sponsorSolanaKeypair },
+        content,
+        filename,
+        0,
+        contentType,
+      );
+      if (!txSignature || typeof txSignature !== "string") {
+        return { ok: false, statusCode: 502, error: "IQ SDK codeIn returned empty signature" };
+      }
+      return { ok: true, txSignature, endpoint: endpointUsed };
+    } catch (err) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: `On-chain write failed: ${err instanceof Error ? err.message : "unknown error"}`,
+      };
+    }
+  }
+
   public async sponsorCodeInAction(params: {
     userId: string;
     action: string;
@@ -439,6 +793,11 @@ export class GaslessSponsorRelayer {
     lamportsTransfer?: number;
     inactiveSubscriptionReason?: string | null;
     quotaExceededReason?: string | null;
+    payloadText?: string;
+    payloadBytesRaw?: Buffer;
+    filename?: string;
+    contentType?: string;
+    feedRow?: { kind: string; body: string; authorHandle?: string };
   }): Promise<
     | { ok: true; receipt: RelayerReceipt }
     | { ok: false; statusCode: number; error: string; auditEntry?: RelayerReceipt["auditEntry"] }
@@ -451,24 +810,46 @@ export class GaslessSponsorRelayer {
     const dryRun = this.isDryRun();
     const rpcUrl = this.getSolanaRpcUrl();
     const iqSenderUrl = this.getIqSenderUrl();
-
-    if (!dryRun && !rpcUrl) {
-      return {
-        ok: false,
-        statusCode: 503,
-        error: "On-chain publishing is not configured on this server yet.",
-      };
-    }
-
     const programId = params.programId || IQ_CODE_IN_PROGRAM_ID;
+
+    const hasRealContent = Boolean(
+      params.feedRow ||
+        (typeof params.payloadText === "string" && params.payloadText.length > 0) ||
+        (params.payloadBytesRaw && params.payloadBytesRaw.length > 0),
+    );
+    const useIqSdkLive =
+      !dryRun &&
+      rpcUrl !== null &&
+      this.broadcastMode !== "raw-envelope" &&
+      (this.broadcastMode === "iq-sdk" || hasRealContent);
+
     const preBlocked =
       programId !== IQ_CODE_IN_PROGRAM_ID ||
       Boolean(params.inactiveSubscriptionReason) ||
       Boolean(params.quotaExceededReason) ||
       (params.lamportsTransfer ?? 0) > 0;
 
+    // Fail-closed configuration checks apply only when Steward does not immediately deny,
+    // ensuring Steward policy ALWAYS runs first for disallowed programs/subscriptions/quotas/transfers.
+    if (!preBlocked) {
+      if (!dryRun && !rpcUrl) {
+        return {
+          ok: false,
+          statusCode: 503,
+          error: "On-chain publishing is not configured on this server yet.",
+        };
+      }
+      if (useIqSdkLive && !this.sponsorKeyConfigured) {
+        return {
+          ok: false,
+          statusCode: 503,
+          error: "On-chain publishing is not configured on this server yet.",
+        };
+      }
+    }
+
     let recentBlockhashBytes: Uint8Array | undefined;
-    if (!dryRun && rpcUrl && !preBlocked) {
+    if (!dryRun && rpcUrl && !preBlocked && !useIqSdkLive) {
       const bh = await this.fetchLatestBlockhashBytes(rpcUrl);
       if (!bh.ok) {
         return { ok: false, statusCode: 502, error: bh.error };
@@ -527,7 +908,54 @@ export class GaslessSponsorRelayer {
 
     const verified = verifySerializedSolanaTx(serializedTxBase64);
     if (!verified.feePayerSigValid || !verified.authorSigValid) {
-      throw new Error("Fail-closed: local Ed25519 signature verification failed on sponsored envelope");
+      throw new Error(
+        "Fail-closed: local Ed25519 signature verification failed on sponsored envelope",
+      );
+    }
+
+    if (useIqSdkLive && rpcUrl) {
+      const written = await this.writeViaIqSdk({
+        action: params.action,
+        authorAddress: vault.solanaAddress,
+        rpcUrl,
+        iqSenderUrl,
+        payloadText: params.payloadText,
+        payloadBytesRaw: params.payloadBytesRaw,
+        filename: params.filename,
+        contentType: params.contentType,
+        feedRow: params.feedRow,
+      });
+      if (!written.ok) {
+        return {
+          ok: false,
+          statusCode: written.statusCode,
+          error: written.error,
+          auditEntry: evaluation.auditEntry,
+        };
+      }
+
+      return {
+        ok: true,
+        receipt: {
+          receiptId: `rcpt_${crypto.randomBytes(8).toString("hex")}`,
+          txSignature: written.txSignature,
+          programId,
+          feePayer: this.sponsorAddress,
+          authorAddress: vault.solanaAddress,
+          userSolSpent: 0,
+          sponsoredRentLamports: envelope.rentLamports,
+          chunkCount: envelope.chunkCount,
+          contentSha256: params.contentSha256,
+          serializedTxBase64,
+          signaturesVerified: true,
+          mode: "live-broadcast",
+          network: "solana-mainnet",
+          broadcasted: true,
+          broadcastEndpoint: written.endpoint,
+          createdAt: new Date().toISOString(),
+          auditEntry: evaluation.auditEntry,
+        },
+      };
     }
 
     if (!dryRun && rpcUrl) {

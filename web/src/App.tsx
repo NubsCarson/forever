@@ -26,6 +26,7 @@ import {
   createFeedPost,
   createSession,
   createStripeCheckout,
+  createStripePortal,
   createVaultItem,
   fetchAuthConfig,
   fetchBillingPlans,
@@ -495,6 +496,7 @@ export function App() {
     token: string
     handle?: string
     displayName?: string
+    solanaAddress?: string
     acceptedTerms: boolean
   }) => {
     const deviceKey = await getOrCreateDeviceKeypair()
@@ -502,6 +504,7 @@ export function App() {
       token: params.token,
       handle: params.handle,
       displayName: params.displayName,
+      solanaAddress: params.solanaAddress,
       dmPublicKeyHex: deviceKey.publicKeyHex,
       acceptedTerms: params.acceptedTerms,
     })
@@ -956,6 +959,17 @@ export function App() {
     }
   }
 
+  const handleOpenStripePortal = async () => {
+    const res = await createStripePortal()
+    if (!openExternalUrl(res.url)) {
+      throw new Error('Billing portal is unavailable right now.')
+    }
+    if (Capacitor.isNativePlatform()) {
+      setBillingOpen(false)
+      showToast('Billing portal opened in your browser.')
+    }
+  }
+
   const handleActivateLocalBilling = async (params: {
     planId?: PlanId
     packId?: CreditPackId
@@ -1159,12 +1173,15 @@ export function App() {
               plans={plans}
               creditPacks={creditPacks}
               currentPlanId={usage?.planId ?? session?.planId ?? null}
+              isSubscribed={isSubscribed}
               extraCreditsDisplay={usage?.extraCreditsDisplay ?? '$0.00'}
               billingEnabled={Boolean(authConfig?.billingEnabled)}
               localBillingEnabled={Boolean(authConfig?.localBillingEnabled)}
+              portalEnabled={Boolean(authConfig?.portalEnabled)}
               onOpenChange={setBillingOpen}
               onStartCheckout={handleStartStripeCheckout}
               onActivateLocalBilling={handleActivateLocalBilling}
+              onOpenBillingPortal={handleOpenStripePortal}
             />
           </>
         }

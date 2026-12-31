@@ -64,6 +64,7 @@ import type {
   ReportReason,
   ReportTargetType,
   StripeCheckoutResponse,
+  StripePortalResponse,
   SubscriptionPlan,
   TipAmountCents,
   TipProfileResponse,
@@ -313,13 +314,49 @@ export async function fetchBillingPlans(): Promise<{
 export async function createStripeCheckout(params: {
   planId?: PlanId
   packId?: CreditPackId
+  successUrl?: string
+  cancelUrl?: string
 }): Promise<StripeCheckoutResponse> {
   if (await resolveStaticMode()) {
-    throw new ApiError('Stripe checkout requires a connected Forever API server.', 503)
+    throw new ApiError('Checkout requires a connected Forever server.', 503)
+  }
+  const webBase =
+    typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)
+      ? `${window.location.origin}${window.location.pathname}`
+      : null
+  const payload = {
+    ...params,
+    ...(params.successUrl
+      ? { successUrl: params.successUrl }
+      : webBase
+        ? { successUrl: `${webBase}?checkout=success` }
+        : {}),
+    ...(params.cancelUrl
+      ? { cancelUrl: params.cancelUrl }
+      : webBase
+        ? { cancelUrl: `${webBase}?checkout=cancel` }
+        : {}),
   }
   return apiRequest('/api/billing/checkout', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function createStripePortal(params?: {
+  returnUrl?: string
+}): Promise<StripePortalResponse> {
+  if (await resolveStaticMode()) {
+    throw new ApiError('Subscription management requires a connected Forever server.', 503)
+  }
+  const defaultReturnUrl =
+    typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)
+      ? `${window.location.origin}${window.location.pathname}`
+      : undefined
+  const returnUrl = params?.returnUrl ?? defaultReturnUrl
+  return apiRequest('/api/billing/portal', {
+    method: 'POST',
+    body: JSON.stringify(returnUrl ? { returnUrl } : {}),
   })
 }
 

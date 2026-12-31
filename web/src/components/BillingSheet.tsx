@@ -15,12 +15,15 @@ interface BillingSheetProps {
   plans: SubscriptionPlan[]
   creditPacks: ExtraCreditPack[]
   currentPlanId: PlanId | null
+  isSubscribed?: boolean
   extraCreditsDisplay?: string
   billingEnabled: boolean
   localBillingEnabled?: boolean
+  portalEnabled?: boolean
   onOpenChange: (open: boolean) => void
   onStartCheckout: (params: { planId?: PlanId; packId?: CreditPackId }) => Promise<void>
   onActivateLocalBilling: (params: { planId?: PlanId; packId?: CreditPackId }) => Promise<void>
+  onOpenBillingPortal?: () => Promise<void>
 }
 
 function getPlanDisplayName(plan: SubscriptionPlan): string {
@@ -36,18 +39,22 @@ export function BillingSheet({
   plans,
   creditPacks,
   currentPlanId,
+  isSubscribed,
   extraCreditsDisplay = '$0.00',
   billingEnabled,
   localBillingEnabled = false,
+  portalEnabled = false,
   onOpenChange,
   onStartCheckout,
   onActivateLocalBilling,
+  onOpenBillingPortal,
 }: BillingSheetProps) {
   const [sheetTab, setSheetTab] = useState<'plans' | 'credits'>(initialTab)
   const [selectedPlanId, setSelectedPlanId] = useState<PlanId>(currentPlanId ?? 'forever')
   const [selectedPackId, setSelectedPackId] = useState<CreditPackId>('credits_5')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [portalLoading, setPortalLoading] = useState(false)
   const wasOpenRef = useRef(false)
 
   useEffect(() => {
@@ -62,11 +69,15 @@ export function BillingSheet({
 
   const activePlan = plans.find((p) => p.id === selectedPlanId) ?? plans[0] ?? null
   const activePack = creditPacks.find((p) => p.id === selectedPackId) ?? creditPacks[0] ?? null
+  const hasActiveSubscription = Boolean(isSubscribed ?? currentPlanId)
+  const isSelectedCurrentPlan =
+    sheetTab === 'plans' && hasActiveSubscription && activePlan?.id === currentPlanId
   const canPurchase = billingEnabled || localBillingEnabled
+  const showManagePortal = hasActiveSubscription && portalEnabled && Boolean(onOpenBillingPortal)
   const usesExternalBrowserCheckout = billingEnabled && Capacitor.isNativePlatform()
 
   const handleAction = async () => {
-    if (!canPurchase || submitting) return
+    if (!canPurchase || submitting || portalLoading || isSelectedCurrentPlan) return
     setError(null)
     setSubmitting(true)
     try {
@@ -93,6 +104,21 @@ export function BillingSheet({
     }
   }
 
+  const handleManagePortal = async () => {
+    if (!onOpenBillingPortal || portalLoading || submitting) return
+    setError(null)
+    setPortalLoading(true)
+    try {
+      await onOpenBillingPortal()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to open subscription management right now.',
+      )
+    } finally {
+      setPortalLoading(false)
+    }
+  }
+
   const activePriceDisplay =
     sheetTab === 'plans' ? activePlan?.priceDisplay : activePack?.priceDisplay
 
@@ -102,13 +128,17 @@ export function BillingSheet({
       : sheetTab === 'plans'
         ? 'Activating...'
         : 'Adding Credits...'
-    : sheetTab === 'plans'
-      ? activePriceDisplay
-        ? `Subscribe · ${activePriceDisplay}`
-        : 'Subscribe'
-      : activePriceDisplay
-        ? `Add Credits · ${activePriceDisplay}`
-        : 'Add Credits'
+    : isSelectedCurrentPlan
+      ? 'Current Plan'
+      : sheetTab === 'plans'
+        ? activePriceDisplay
+          ? `${hasActiveSubscription ? 'Switch Plan' : 'Subscribe'} · ${activePriceDisplay}`
+          : hasActiveSubscription
+            ? 'Switch Plan'
+            : 'Subscribe'
+        : activePriceDisplay
+          ? `Add Credits · ${activePriceDisplay}`
+          : 'Add Credits'
 
   return (
     <OledSheet
@@ -334,21 +364,46 @@ export function BillingSheet({
         >
           {canPurchase ? (
             <div className="flex flex-col gap-2">
-              {usesExternalBrowserCheckout && (
-                <p className="text-center text-[12px] text-[#71767b]">
-                  Secure Stripe checkout opens in your external browser.
-                </p>
-              )}
+              <p className="text-center text-[12px] text-[#71767b]">
+                {usesExternalBrowserCheckout
+                  ? 'Apple Pay & Card via Stripe · Opens in your browser'
+                  : billingEnabled
+                    ? 'Apple Pay & Card via Stripe · Cancel anytime'
+                    : 'Apple Pay & Card via Stripe · Instant test activation'}
+              </p>
               <button
                 type="button"
-                disabled={submitting || !activePriceDisplay}
+                disabled={submitting || portalLoading || isSelectedCurrentPlan || !activePriceDisplay}
                 onClick={() => void handleAction()}
                 className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-[#eff3f4] px-5 text-[15px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-40"
               >
                 <span>{ctaLabel}</span>
-                {usesExternalBrowserCheckout && !submitting && (
+                {usesExternalBrowserCheckout && !submitting && !isSelectedCurrentPlan && (
                   <ExternalLink className="size-4" aria-hidden="true" />
                 )}
+              </button>
+              {showManagePortal && (
+                <button
+                  type="button"
+                  disabled={portalLoading || submitting}
+                  onClick={() => void handleManagePortal()}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full border border-[#2f3336] bg-black px-5 text-[14px] font-semibold text-[#e7e9ea] transition-colors hover:border-[#71767b] hover:bg-[#16181c] disabled:opacity-40"
+                >
+                  <span>{portalLoading ? 'Opening Billing Portal...' : 'Manage subscription'}</span>
+                  {!portalLoading && <ExternalLink className="size-3.5" aria-hidden="true" />}
+                </button>
+              )}
+            </div>
+          ) : showManagePortal ? (
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={portalLoading}
+                onClick={() => void handleManagePortal()}
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full border border-[#2f3336] bg-[#16181c] px-5 text-[15px] font-bold text-[#e7e9ea] transition-colors hover:border-[#71767b] disabled:opacity-40"
+              >
+                <span>{portalLoading ? 'Opening Billing Portal...' : 'Manage subscription'}</span>
+                {!portalLoading && <ExternalLink className="size-4" aria-hidden="true" />}
               </button>
             </div>
           ) : (

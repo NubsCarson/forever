@@ -83,7 +83,7 @@ export class ChatService {
       avatarHue: user.avatarHue,
       ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
       dmPublicKeyHex: pubHex,
-      online: true,
+      online: this.auth.isUserOnline(user.userId),
     };
   }
 

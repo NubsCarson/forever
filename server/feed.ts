@@ -863,6 +863,12 @@ export class FeedService {
       action: "feed.comment",
       payloadBytes,
       contentSha256,
+      payloadText: cleanBody,
+      feedRow: {
+        kind: "text",
+        body: cleanBody,
+        authorHandle: user.handle,
+      },
       inactiveSubscriptionReason:
         !quota.ok && quota.code === "no-active-subscription" ? quota.reason : null,
       quotaExceededReason:
@@ -910,7 +916,13 @@ export class FeedService {
 
   public async createPost(
     user: UserRecord,
-    input: { body: string; tag?: string; mediaUrl?: string; subscribersOnly?: boolean },
+    input: {
+      body: string;
+      tag?: string;
+      mediaUrl?: string;
+      mediaDataUrl?: string;
+      subscribersOnly?: boolean;
+    },
   ): Promise<
     | { ok: true; post: FeedPost; usage: BillingUsageResponse; receipt: RelayerReceipt }
     | { ok: false; statusCode: number; error: string }
@@ -924,8 +936,13 @@ export class FeedService {
         gatewayPrefixes.some((prefix) => input.mediaUrl!.startsWith(prefix)))
         ? input.mediaUrl
         : undefined;
+    const mediaDataUrl =
+      typeof input.mediaDataUrl === "string" &&
+      /^data:image\/[a-z0-9.+-]+;base64,/i.test(input.mediaDataUrl.trim())
+        ? input.mediaDataUrl.trim()
+        : undefined;
 
-    if (rawBody.length === 0 && !mediaUrl) {
+    if (rawBody.length === 0 && !mediaUrl && !mediaDataUrl) {
       return { ok: false, statusCode: 400, error: "Write a short message before saving forever." };
     }
     if (rawBody.length > 2000) {
@@ -933,12 +950,13 @@ export class FeedService {
     }
 
     const cleanBody = stripDashes(rawBody);
+    const hasMedia = Boolean(mediaUrl || mediaDataUrl);
     const tag: FeedTag = VALID_TAGS.includes(input.tag as FeedTag)
       ? (input.tag as FeedTag)
-      : mediaUrl
+      : hasMedia
         ? "Photo"
         : "Community";
-    const mediaKind: FeedMediaKind = mediaUrl
+    const mediaKind: FeedMediaKind = hasMedia
       ? tag === "Video"
         ? "video"
         : "photo"
@@ -946,9 +964,12 @@ export class FeedService {
         ? "note"
         : "text";
 
-    const hashInput = cleanBody || mediaUrl || "";
+    const resolvedMediaUrl = mediaUrl || mediaDataUrl;
+    const hashInput = cleanBody || mediaDataUrl || mediaUrl || "";
     const payloadBytes = Buffer.byteLength(hashInput, "utf8");
     const contentSha256 = sha256Hex(hashInput);
+    const feedRowKind = mediaDataUrl || (mediaKind === "photo" && mediaUrl) ? "image" : "text";
+    const feedRowBody = mediaDataUrl ? mediaDataUrl : cleanBody || mediaUrl || "";
 
     const quota = this.billing.checkQuotaForSave(user.userId, 1, 0);
     const sponsored = await this.relayer.sponsorCodeInAction({
@@ -956,6 +977,12 @@ export class FeedService {
       action: "feed.post",
       payloadBytes,
       contentSha256,
+      payloadText: feedRowBody,
+      feedRow: {
+        kind: feedRowKind,
+        body: feedRowBody,
+        authorHandle: user.handle,
+      },
       inactiveSubscriptionReason:
         !quota.ok && quota.code === "no-active-subscription" ? quota.reason : null,
       quotaExceededReason:
@@ -976,8 +1003,8 @@ export class FeedService {
       ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
       body: cleanBody,
       mediaKind,
-      ...(mediaKind === "photo" && mediaUrl ? { imageUrl: mediaUrl } : {}),
-      mediaUrl,
+      ...(mediaKind === "photo" && resolvedMediaUrl ? { imageUrl: resolvedMediaUrl } : {}),
+      mediaUrl: resolvedMediaUrl,
       tag,
       savedForever: true,
       createdAt: new Date().toISOString(),

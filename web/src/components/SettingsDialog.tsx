@@ -130,7 +130,7 @@ export function SettingsDialog({
       }
       setGatewaySavedNotice(updatedCustom ? 'Preferred gateway saved' : 'Default gateways restored')
     } catch (err) {
-      setGatewayError(err instanceof Error ? err.message : 'Unable to update IQ Gateway URL.')
+      setGatewayError(err instanceof Error ? err.message : 'Unable to update gateway URL.')
     } finally {
       setSavingGateway(false)
     }
@@ -387,16 +387,16 @@ export function SettingsDialog({
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[15px] font-semibold text-[#e7e9ea]">IQ Gateway</p>
+                      <p className="text-[15px] font-semibold text-[#e7e9ea]">Content Gateway</p>
                       {inStaticMode && (
                         <span className="shrink-0 rounded-full bg-[#00ba7c]/15 px-2 py-0.5 text-[11px] font-semibold text-[#00ba7c]">
-                          Static On-Chain Mode
+                          Direct Mode
                         </span>
                       )}
                     </div>
 
                     <p className="mt-1 text-[12.5px] leading-snug text-[#71767b]">
-                      Active multi-gateway failover pool for live Solana IQ feeds and media:
+                      Active gateway servers for loading permanent feeds and media:
                     </p>
 
                     <div className="mt-2 flex flex-wrap gap-1.5">
@@ -419,7 +419,7 @@ export function SettingsDialog({
                       className="mt-3 flex flex-col gap-2"
                     >
                       <label htmlFor={gatewayInputId} className="text-[12px] text-[#71767b]">
-                        Preferred IQ Gateway URL (optional override)
+                        Preferred gateway URL (optional)
                       </label>
                       <div className="flex items-center gap-2">
                         <input

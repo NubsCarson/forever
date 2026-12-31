@@ -1322,6 +1322,7 @@ export function getStaticAuthConfig(): AuthConfigResponse {
     billingEnabled: false,
     localBillingEnabled: false,
     broadcastEnabled: false,
+    portalEnabled: false,
   }
 }
 

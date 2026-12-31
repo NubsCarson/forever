@@ -90,8 +90,14 @@ export interface FeedPostView
 export type FeedPost = FeedPostView
 
 export interface AuthConfigResponse
-  extends Omit<SharedAuthConfigResponse, 'localBillingEnabled'> {
+  extends Omit<SharedAuthConfigResponse, 'localBillingEnabled' | 'portalEnabled'> {
   localBillingEnabled?: boolean
+  portalEnabled?: boolean
+}
+
+export interface StripePortalResponse {
+  ok: true
+  url: string
 }
 
 export interface ProfileDetailResponse

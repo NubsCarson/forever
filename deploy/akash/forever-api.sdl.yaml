@@ -1,6 +1,10 @@
 ---
 version: "2.0"
 
+# Forever API deployment manifest for Akash Network.
+# Replace every <YOUR_...> placeholder before deploying; never commit real secrets to git.
+# Persistent volume /app/data stores Steward vaults, billing state, auth sessions, feed, profiles, chat, and vault files.
+
 services:
   forever-api:
     image: ghcr.io/<YOUR_ORG>/forever-api:latest
@@ -20,15 +24,20 @@ services:
       - FOREVER_WRITE_RPM=90
       - FOREVER_CORS_ORIGINS=https://forever.sol.site
       - FOREVER_ADMIN_TOKEN=<YOUR_FOREVER_ADMIN_TOKEN>
+      # Persistent master key sealing Steward vaults and audit logs in /app/data/steward-vaults.json
       - STEWARD_VAULT_SECRET=<YOUR_STEWARD_VAULT_SECRET>
+      # Stripe Checkout (Card + Apple Pay), Customer Billing Portal, and HMAC webhook verification
       - STRIPE_SECRET_KEY=<YOUR_STRIPE_SECRET_KEY>
       - STRIPE_WEBHOOK_SECRET=<YOUR_STRIPE_WEBHOOK_SECRET>
+      # Optional: set PRIVY_APP_ID for Apple/Google/Email/Passkey login, or leave empty for Local Steward Vault mode
       - PRIVY_APP_ID=<YOUR_PRIVY_APP_ID>
       - PRIVY_APP_SECRET=<YOUR_PRIVY_APP_SECRET>
+      # Required for real @iqlabs-official/solana-sdk mainnet writes when FOREVER_DRY_RUN=false
       - SOLANA_RPC_URL=<YOUR_SOLANA_RPC_URL>
       - IQLABS_SENDER_URL=<YOUR_IQLABS_SENDER_URL>
-      - FOREVER_SPONSOR_SECRET_KEY=<YOUR_SPONSOR_SECRET_KEY>
-      - IQ_GATEWAY_URL=https://gateway.iqlabs.dev
+      - FOREVER_SPONSOR_SECRET_KEY=<YOUR_FUNDED_SPONSOR_SECRET_KEY>
+      # IQ Gateway failover pool (used for reads and post-write /table/<pda>/notify pings)
+      - IQ_GATEWAY_URLS=https://gateway.solanainternet.com,https://gateway.iqlabs.dev
       - IQ_GLOBAL_FEED_TABLE_ID=3p1BeC2h2YeR51n4yGp4shv21P6QQ6q6phev2JDN54gA
       - IQ_SOLTUBE_TABLE_ID=DUBycn9gVgKcptCKSWmVAUjBRuaVW9T5h8ja6ZsAouXz
       - IQ_BLOCKCHAN_TABLE_ID=H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4

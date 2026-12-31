@@ -1,7 +1,9 @@
-import { useId, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useId, useState, type FormEvent } from 'react'
 import type { AuthConfigResponse } from '@/lib/types'
 import { ForeverBrandMark } from './Icons'
 import { TermsSheet } from './TermsSheet'
+
+const LazyPrivyAuthBridge = lazy(() => import('./PrivyAuthBridge'))
 
 interface AuthGateScreenProps {
   authConfig: AuthConfigResponse | null
@@ -14,6 +16,7 @@ interface AuthGateScreenProps {
     token: string
     handle?: string
     displayName?: string
+    solanaAddress?: string
     acceptedTerms: boolean
   }) => Promise<void>
 }
@@ -28,46 +31,27 @@ export function AuthGateScreen({
   onPrivySignIn,
 }: AuthGateScreenProps) {
   const handleInputId = useId()
-  const privyTokenId = useId()
   const termsCheckboxId = useId()
   const [handleInput, setHandleInput] = useState('')
-  const [privyToken, setPrivyToken] = useState('')
   const [useHandleFlow, setUseHandleFlow] = useState(false)
   const [acceptedTerms, setAcceptedTerms] = useState(false)
   const [termsOpen, setTermsOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const privyMode = Boolean(authConfig?.privyEnabled) && !useHandleFlow
+  const privyAppId =
+    authConfig?.privyEnabled && authConfig.privyAppId ? authConfig.privyAppId : null
+  const privyMode = Boolean(privyAppId) && !useHandleFlow
   const cleanHandle = sanitizeHandleInput(handleInput)
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
+    if (privyMode) return
+
     setError(null)
 
     if (!acceptedTerms) {
       setError('Accept the Terms & Community Guidelines to continue.')
-      return
-    }
-
-    if (privyMode) {
-      const token = privyToken.trim()
-      if (!token) {
-        setError('Enter your sign-in token to continue.')
-        return
-      }
-      setBusy(true)
-      try {
-        await onPrivySignIn({
-          token,
-          ...(cleanHandle ? { handle: `@${cleanHandle.toLowerCase()}` } : {}),
-          acceptedTerms: true,
-        })
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Sign in failed. Please try again.')
-      } finally {
-        setBusy(false)
-      }
       return
     }
 
@@ -131,24 +115,6 @@ export function AuthGateScreen({
             </div>
           </div>
 
-          {privyMode && (
-            <div className="flex flex-col">
-              <label htmlFor={privyTokenId} className="visually-hidden">
-                Privy sign-in token
-              </label>
-              <input
-                id={privyTokenId}
-                type="password"
-                value={privyToken}
-                onChange={(e) => setPrivyToken(e.target.value)}
-                autoComplete="off"
-                placeholder="Privy sign-in token"
-                required
-                className="min-h-[50px] w-full rounded-xl border border-[#2f3336] bg-black px-4 text-[15px] text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
-              />
-            </div>
-          )}
-
           <label
             htmlFor={termsCheckboxId}
             className="flex cursor-pointer items-start gap-2.5 pt-0.5 text-left text-[13px] leading-snug text-[#71767b]"
@@ -185,17 +151,40 @@ export function AuthGateScreen({
             </p>
           )}
 
-          <button
-            type="submit"
-            disabled={busy || !acceptedTerms || (!privyMode && cleanHandle.length < 2)}
-            className="mt-1 inline-flex min-h-[48px] w-full items-center justify-center rounded-full bg-[#eff3f4] px-5 text-[15px] font-bold text-black transition-opacity hover:bg-white active:scale-[0.99] disabled:opacity-40"
-          >
-            <span>
-              {busy ? 'Continuing...' : privyMode ? 'Continue with Privy' : 'Continue'}
-            </span>
-          </button>
+          {privyMode && privyAppId ? (
+            <Suspense
+              fallback={
+                <button
+                  type="button"
+                  disabled
+                  className="mt-1 inline-flex min-h-[48px] w-full items-center justify-center rounded-full bg-[#eff3f4] px-5 text-[15px] font-bold text-black opacity-40"
+                >
+                  <span>Loading sign-in...</span>
+                </button>
+              }
+            >
+              <LazyPrivyAuthBridge
+                appId={privyAppId}
+                handle={cleanHandle ? `@${cleanHandle.toLowerCase()}` : undefined}
+                acceptedTerms={acceptedTerms}
+                onRequireTerms={() =>
+                  setError('Accept the Terms & Community Guidelines to continue.')
+                }
+                onError={setError}
+                onComplete={onPrivySignIn}
+              />
+            </Suspense>
+          ) : (
+            <button
+              type="submit"
+              disabled={busy || !acceptedTerms || cleanHandle.length < 2}
+              className="mt-1 inline-flex min-h-[48px] w-full items-center justify-center rounded-full bg-[#eff3f4] px-5 text-[15px] font-bold text-black transition-opacity hover:bg-white active:scale-[0.99] disabled:opacity-40"
+            >
+              <span>{busy ? 'Continuing...' : 'Continue'}</span>
+            </button>
+          )}
 
-          {authConfig?.privyEnabled && (
+          {privyAppId && (
             <button
               type="button"
               onClick={() => {
@@ -204,7 +193,7 @@ export function AuthGateScreen({
               }}
               className="mt-1 text-center text-[13px] font-medium text-[#71767b] transition-colors hover:text-[#e7e9ea]"
             >
-              {privyMode ? 'Continue with handle instead' : 'Continue with Privy instead'}
+              {privyMode ? 'Continue with handle instead' : 'Use Apple, Google, or Email instead'}
             </button>
           )}
         </form>

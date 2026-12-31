@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import path from "node:path";
 import type {
   AccountAdvancedResponse,
   AuthProvider,
@@ -11,7 +12,7 @@ import { isValidSolanaPubkey } from "./base58.js";
 import { BillingEngine } from "./billing.js";
 import { fetchPrivyUserSolanaWallet, verifyPrivyJwt } from "./privy.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
-import { sha256Hex } from "./storage.js";
+import { readJsonFile, sha256Hex, writeJsonFileAtomic } from "./storage.js";
 import { StewardPolicyEngine, verifyStewardAuditChain } from "./steward.js";
 
 export const SESSION_COOKIE_NAME = "iq_pass_session";
@@ -108,17 +109,30 @@ export function clearSessionCookie(res: ServerResponse): void {
   );
 }
 
+interface AuthSessionRecord {
+  token: string;
+  userId: string;
+  createdAt: string;
+}
+
+interface PersistedAuthState {
+  version: 1;
+  usersById: Record<string, UserRecord>;
+  sessionsByToken: Record<string, AuthSessionRecord>;
+}
+
+const AUTH_SESSIONS_FILENAME = "auth-sessions.json";
+
 export class AuthService {
   private readonly usersById = new Map<string, UserRecord>();
   private readonly userIdByHandle = new Map<string, string>();
   private readonly userIdByPrivyDid = new Map<string, string>();
-  private readonly sessionsByToken = new Map<
-    string,
-    { token: string; userId: string; createdAt: string }
-  >();
+  private readonly sessionsByToken = new Map<string, AuthSessionRecord>();
+  private readonly activeUserIdsInProcess = new Set<string>();
   private readonly steward: StewardPolicyEngine;
   private readonly billing: BillingEngine;
   private readonly relayer: GaslessSponsorRelayer;
+  private readonly dataFilePath: string | null;
   private readonly explicitPrivyAppId?: string | null;
   private readonly explicitPrivyAppSecret?: string | null;
   private readonly explicitPrivyJwksUrl?: string | null;
@@ -128,6 +142,7 @@ export class AuthService {
     billing: BillingEngine,
     relayer: GaslessSponsorRelayer,
     options?: {
+      dataDir?: string;
       privyAppId?: string | null;
       privyAppSecret?: string | null;
       privyJwksUrl?: string | null;
@@ -136,9 +151,102 @@ export class AuthService {
     this.steward = steward;
     this.billing = billing;
     this.relayer = relayer;
+    const cleanDataDir =
+      typeof options?.dataDir === "string" && options.dataDir.trim().length > 0
+        ? options.dataDir.trim()
+        : null;
+    this.dataFilePath = cleanDataDir ? path.join(cleanDataDir, AUTH_SESSIONS_FILENAME) : null;
     this.explicitPrivyAppId = options?.privyAppId;
     this.explicitPrivyAppSecret = options?.privyAppSecret;
     this.explicitPrivyJwksUrl = options?.privyJwksUrl;
+    this.loadFromDisk();
+  }
+
+  private loadFromDisk(): void {
+    const parsed = readJsonFile<Partial<PersistedAuthState>>(this.dataFilePath);
+    if (!parsed || typeof parsed !== "object") return;
+
+    if (parsed.usersById && typeof parsed.usersById === "object") {
+      for (const [key, raw] of Object.entries(parsed.usersById)) {
+        if (!raw || typeof raw !== "object") continue;
+        const userId = typeof raw.userId === "string" && raw.userId ? raw.userId : key;
+        const normalizedHandle = normalizeHandle(typeof raw.handle === "string" ? raw.handle : "");
+        if (!userId || !normalizedHandle) continue;
+
+        const provider: AuthProvider = raw.provider === "privy" ? "privy" : "steward-local";
+        const dmPubHex =
+          typeof raw.deviceDmPublicKeyHex === "string" &&
+          isValidX25519PubHex(raw.deviceDmPublicKeyHex)
+            ? raw.deviceDmPublicKeyHex.toLowerCase()
+            : null;
+
+        const record: UserRecord = {
+          userId,
+          handle: normalizedHandle,
+          displayName:
+            typeof raw.displayName === "string" && raw.displayName.trim().length > 0
+              ? raw.displayName.trim().slice(0, 48)
+              : defaultDisplayName(normalizedHandle),
+          provider,
+          ...(typeof raw.privyDid === "string" && raw.privyDid.trim().length > 0
+            ? { privyDid: raw.privyDid.trim() }
+            : {}),
+          ...(typeof raw.privySolanaAddress === "string" &&
+          isValidSolanaPubkey(raw.privySolanaAddress.trim())
+            ? { privySolanaAddress: raw.privySolanaAddress.trim() }
+            : {}),
+          ...(typeof raw.email === "string" && raw.email.trim().length > 0
+            ? { email: raw.email.trim().slice(0, 120) }
+            : {}),
+          avatarHue:
+            typeof raw.avatarHue === "number" && Number.isFinite(raw.avatarHue)
+              ? Math.abs(Math.round(raw.avatarHue)) % 360
+              : hashToHue(normalizedHandle),
+          ...(typeof raw.avatarUrl === "string" && raw.avatarUrl.length > 0
+            ? { avatarUrl: raw.avatarUrl }
+            : {}),
+          deviceDmPublicKeyHex: dmPubHex,
+          ...(typeof raw.acceptedTermsAt === "string" && raw.acceptedTermsAt.trim().length > 0
+            ? { acceptedTermsAt: raw.acceptedTermsAt }
+            : {}),
+          createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString(),
+        };
+
+        this.usersById.set(userId, record);
+        this.userIdByHandle.set(normalizedHandle, userId);
+        if (record.privyDid) {
+          this.userIdByPrivyDid.set(record.privyDid, userId);
+        }
+      }
+    }
+
+    if (parsed.sessionsByToken && typeof parsed.sessionsByToken === "object") {
+      for (const [key, raw] of Object.entries(parsed.sessionsByToken)) {
+        if (!raw || typeof raw !== "object") continue;
+        const token = typeof raw.token === "string" && raw.token ? raw.token : key;
+        const userId = typeof raw.userId === "string" ? raw.userId : "";
+        if (!token || !userId || !this.usersById.has(userId)) continue;
+        this.sessionsByToken.set(token, {
+          token,
+          userId,
+          createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  private persistToDisk(): void {
+    if (!this.dataFilePath) return;
+    const payload: PersistedAuthState = {
+      version: 1,
+      usersById: Object.fromEntries(this.usersById.entries()),
+      sessionsByToken: Object.fromEntries(this.sessionsByToken.entries()),
+    };
+    writeJsonFileAtomic(this.dataFilePath, payload, { mode: 0o600 });
+  }
+
+  public isUserOnline(userId: string): boolean {
+    return this.activeUserIdsInProcess.has(userId);
   }
 
   public getPrivyAppId(): string | null {
@@ -172,6 +280,8 @@ export class AuthService {
       userId: user.userId,
       createdAt: new Date().toISOString(),
     });
+    this.activeUserIdsInProcess.add(user.userId);
+    this.persistToDisk();
     const billing = this.billing.getUsage(user.userId);
     const session = this.toSessionView(user, billing);
     return { ok: true, token, user, session, billing };
@@ -385,13 +495,32 @@ export class AuthService {
     if (!token) return null;
     const sess = this.sessionsByToken.get(token);
     if (!sess) return null;
-    return this.usersById.get(sess.userId) || null;
+    const user = this.usersById.get(sess.userId) || null;
+    if (user) {
+      this.activeUserIdsInProcess.add(user.userId);
+    }
+    return user;
   }
 
   public revokeRequestSession(req: IncomingMessage): void {
     const token = extractSessionToken(req);
     if (token) {
-      this.sessionsByToken.delete(token);
+      const existing = this.sessionsByToken.get(token);
+      if (this.sessionsByToken.delete(token)) {
+        if (existing) {
+          let hasOtherSession = false;
+          for (const sess of this.sessionsByToken.values()) {
+            if (sess.userId === existing.userId) {
+              hasOtherSession = true;
+              break;
+            }
+          }
+          if (!hasOtherSession) {
+            this.activeUserIdsInProcess.delete(existing.userId);
+          }
+        }
+        this.persistToDisk();
+      }
     }
   }
 
@@ -415,6 +544,7 @@ export class AuthService {
       throw new Error("User not found");
     }
     user.deviceDmPublicKeyHex = dmPublicKeyHex.toLowerCase();
+    this.persistToDisk();
     return user;
   }
 
@@ -429,8 +559,13 @@ export class AuthService {
   ): UserRecord | null {
     const user = this.usersById.get(userId);
     if (!user) return null;
+    let changed = false;
     if (typeof patch.displayName === "string" && patch.displayName.trim().length > 0) {
-      user.displayName = patch.displayName.trim().slice(0, 48);
+      const nextName = patch.displayName.trim().slice(0, 48);
+      if (user.displayName !== nextName) {
+        user.displayName = nextName;
+        changed = true;
+      }
     }
     if (
       typeof patch.avatarHue === "number" &&
@@ -438,13 +573,27 @@ export class AuthService {
       patch.avatarHue >= 0 &&
       patch.avatarHue <= 360
     ) {
-      user.avatarHue = Math.round(patch.avatarHue) % 360;
+      const nextHue = Math.round(patch.avatarHue) % 360;
+      if (user.avatarHue !== nextHue) {
+        user.avatarHue = nextHue;
+        changed = true;
+      }
     }
     if (patch.avatarUrl !== undefined) {
-      user.avatarUrl = patch.avatarUrl ? patch.avatarUrl : undefined;
+      const nextAvatar = patch.avatarUrl ? patch.avatarUrl : undefined;
+      if (user.avatarUrl !== nextAvatar) {
+        user.avatarUrl = nextAvatar;
+        changed = true;
+      }
     }
     if (typeof patch.acceptedTermsAt === "string" && patch.acceptedTermsAt.trim().length > 0) {
-      user.acceptedTermsAt = patch.acceptedTermsAt;
+      if (user.acceptedTermsAt !== patch.acceptedTermsAt) {
+        user.acceptedTermsAt = patch.acceptedTermsAt;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persistToDisk();
     }
     return user;
   }

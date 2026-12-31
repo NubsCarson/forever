@@ -5,13 +5,14 @@ import type { BillingUsageResponse, RelayerReceipt, VaultItem } from "../shared/
 import type { UserRecord } from "./auth.js";
 import { BillingEngine, formatBytesCompact } from "./billing.js";
 import { GaslessSponsorRelayer } from "./relayer.js";
-import { sha256Hex, stripDashes } from "./storage.js";
+import { readJsonFile, sha256Hex, stripDashes, writeJsonFileAtomic } from "./storage.js";
 
 /**
  * Permanent Vault Service (/api/vault & /api/vault/:id/raw):
  * - Supports notes and binary photos/files up to 5 MB.
  * - Computes SHA-256 over the exact raw bytes, enforces prepaid quota + Steward policy,
- *   persists raw bytes to disk, and enforces strict per-owner access control.
+ *   forwards real content/filename/contentType to GaslessSponsorRelayer for IQ Code-In,
+ *   persists raw bytes and vault index atomically to disk, and enforces strict per-owner access.
  */
 
 export const MAX_VAULT_FILE_BYTES = 5 * 1024 * 1024;
@@ -43,8 +44,14 @@ function parseBase64Input(
   };
 }
 
+interface PersistedVaultIndex {
+  entries: Array<{ ownerUserId: string; item: VaultItem; fileNameOnDisk: string }>;
+  idsByUser: Record<string, string[]>;
+}
+
 export class VaultService {
   private readonly storageDir: string;
+  private readonly indexFilePath: string;
   private readonly billing: BillingEngine;
   private readonly relayer: GaslessSponsorRelayer;
   private readonly entriesById = new Map<
@@ -55,9 +62,63 @@ export class VaultService {
 
   constructor(storageDir: string, billing: BillingEngine, relayer: GaslessSponsorRelayer) {
     this.storageDir = storageDir;
+    this.indexFilePath = path.join(this.storageDir, "vault-index.json");
     this.billing = billing;
     this.relayer = relayer;
     fs.mkdirSync(this.storageDir, { recursive: true });
+    this.loadIndexFromDisk();
+  }
+
+  private loadIndexFromDisk(): void {
+    const parsed = readJsonFile<PersistedVaultIndex>(this.indexFilePath);
+    if (!parsed || !Array.isArray(parsed.entries)) return;
+
+    const resolvedDir = path.resolve(this.storageDir);
+    for (const entry of parsed.entries) {
+      if (
+        !entry ||
+        typeof entry.ownerUserId !== "string" ||
+        !entry.item ||
+        typeof entry.item.id !== "string" ||
+        typeof entry.fileNameOnDisk !== "string"
+      ) {
+        continue;
+      }
+      const safeName = path.basename(entry.fileNameOnDisk);
+      const filePath = path.resolve(resolvedDir, safeName);
+      if (!filePath.startsWith(resolvedDir + path.sep)) continue;
+      if (!fs.existsSync(filePath)) continue;
+      this.entriesById.set(entry.item.id, {
+        ownerUserId: entry.ownerUserId,
+        item: entry.item,
+        filePath,
+      });
+    }
+
+    if (parsed.idsByUser && typeof parsed.idsByUser === "object") {
+      for (const [userId, ids] of Object.entries(parsed.idsByUser)) {
+        if (!Array.isArray(ids)) continue;
+        const validIds = ids.filter(
+          (id) => typeof id === "string" && this.entriesById.get(id)?.ownerUserId === userId,
+        );
+        if (validIds.length > 0) {
+          this.idsByUser.set(userId, validIds);
+        }
+      }
+    }
+  }
+
+  private persistIndexToDisk(): void {
+    const entries = Array.from(this.entriesById.values()).map((entry) => ({
+      ownerUserId: entry.ownerUserId,
+      item: entry.item,
+      fileNameOnDisk: path.basename(entry.filePath),
+    }));
+    const payload: PersistedVaultIndex = {
+      entries,
+      idsByUser: Object.fromEntries(this.idsByUser.entries()),
+    };
+    writeJsonFileAtomic(this.indexFilePath, payload, { mode: 0o600 });
   }
 
   public listItems(user: UserRecord): {
@@ -150,27 +211,6 @@ export class VaultService {
       };
     }
 
-    const sha256 = sha256Hex(rawBytes);
-    const creditsCharged = Math.max(1, Math.ceil(rawBytes.length / (1024 * 1024)));
-    const quota = this.billing.checkQuotaForSave(user.userId, creditsCharged, rawBytes.length);
-
-    const sponsored = await this.relayer.sponsorCodeInAction({
-      userId: user.userId,
-      action: "vault.upload",
-      payloadBytes: rawBytes.length,
-      contentSha256: sha256,
-      inactiveSubscriptionReason:
-        !quota.ok && quota.code === "no-active-subscription" ? quota.reason : null,
-      quotaExceededReason:
-        !quota.ok && quota.code === "plan-quota-exceeded" ? quota.reason : null,
-    });
-
-    if (!sponsored.ok) {
-      return { ok: false, statusCode: sponsored.statusCode, error: sponsored.error };
-    }
-
-    const usage = this.billing.consumeSaveCredits(user.userId, creditsCharged, rawBytes.length);
-
     const id = `vlt_${crypto.randomBytes(8).toString("hex")}`;
     const ext =
       mime === "image/png"
@@ -183,6 +223,35 @@ export class VaultService {
               ? ".txt"
               : ".bin";
     const fileName = sanitizeFileName(input.fileName || `${title}${ext}`, `${id}${ext}`);
+    const isTextPayload =
+      kind === "note" || mime.startsWith("text/") || mime === "application/json";
+    const payloadText = isTextPayload ? rawBytes.toString("utf8") : rawBytes.toString("base64");
+
+    const sha256 = sha256Hex(rawBytes);
+    const creditsCharged = Math.max(1, Math.ceil(rawBytes.length / (1024 * 1024)));
+    const quota = this.billing.checkQuotaForSave(user.userId, creditsCharged, rawBytes.length);
+
+    const sponsored = await this.relayer.sponsorCodeInAction({
+      userId: user.userId,
+      action: "vault.upload",
+      payloadBytes: rawBytes.length,
+      contentSha256: sha256,
+      payloadText,
+      payloadBytesRaw: rawBytes,
+      filename: fileName,
+      contentType: mime,
+      inactiveSubscriptionReason:
+        !quota.ok && quota.code === "no-active-subscription" ? quota.reason : null,
+      quotaExceededReason:
+        !quota.ok && quota.code === "plan-quota-exceeded" ? quota.reason : null,
+    });
+
+    if (!sponsored.ok) {
+      return { ok: false, statusCode: sponsored.statusCode, error: sponsored.error };
+    }
+
+    const usage = this.billing.consumeSaveCredits(user.userId, creditsCharged, rawBytes.length);
+
     const filePath = path.join(this.storageDir, `${id}.bin`);
     fs.writeFileSync(filePath, rawBytes);
 
@@ -209,6 +278,7 @@ export class VaultService {
     const list = this.idsByUser.get(user.userId) || [];
     list.unshift(id);
     this.idsByUser.set(user.userId, list);
+    this.persistIndexToDisk();
 
     return { ok: true, item, usage, receipt: sponsored.receipt };
   }

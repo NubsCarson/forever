@@ -97,6 +97,7 @@ describe("Privy ES256 JWKS Auth, Fail-Closed Stripe Checkout, Solana Broadcast &
         billingEnabled: false,
         localBillingEnabled: false,
         broadcastEnabled: false,
+        portalEnabled: false,
       });
 
       const disabledCfg = (await fetch(`${disabledBase}/api/auth/config`).then((r) => r.json())) as AuthConfigResponse;

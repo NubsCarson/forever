@@ -19,14 +19,31 @@ export function readJsonFile<T>(filePath: string | null): T | null {
   }
 }
 
-export function writeJsonFileAtomic(filePath: string | null, data: unknown): void {
+export function writeJsonFileAtomic(
+  filePath: string | null,
+  data: unknown,
+  options?: { mode?: number },
+): void {
   if (!filePath) return;
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmpPath = `${filePath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
+    const serialized = JSON.stringify(data, null, 2);
+    if (options?.mode !== undefined) {
+      fs.writeFileSync(tmpPath, serialized, { encoding: "utf8", mode: options.mode });
+      fs.chmodSync(tmpPath, options.mode);
+    } else {
+      fs.writeFileSync(tmpPath, serialized, "utf8");
+    }
     fs.renameSync(tmpPath, filePath);
   } catch {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // Ignore cleanup failure in read-only environments
+    }
     // Ignore disk write failure in read-only environments
   }
 }

@@ -12,6 +12,7 @@ export interface AuthConfigResponse {
   billingEnabled: boolean;
   localBillingEnabled: boolean;
   broadcastEnabled: boolean;
+  portalEnabled: boolean;
 }
 
 export interface AuthSessionView {
@@ -89,6 +90,11 @@ export interface BillingUsageResponse {
 export interface StripeCheckoutResponse {
   ok: true;
   sessionId: string;
+  url: string;
+}
+
+export interface StripePortalResponse {
+  ok: true;
   url: string;
 }
 

@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type {
   EncryptedKeyBackup,
   PlanId,
@@ -6,7 +8,7 @@ import type {
   StewardPolicyConfig,
 } from "../shared/types.js";
 import { encodeBase58, isValidSolanaPubkey } from "./base58.js";
-import { sha256Hex } from "./storage.js";
+import { readJsonFile, sha256Hex, writeJsonFileAtomic } from "./storage.js";
 
 /**
  * Local Self-Hosted Steward Policy Wallet Engine (compatible with @stwd/sdk / Steward-Fi/steward).
@@ -175,9 +177,95 @@ export function verifyStewardAuditChain(entries: StewardAuditEntry[]): boolean {
   return true;
 }
 
+interface SealedBlob {
+  ivHex: string;
+  tagHex: string;
+  ciphertextHex: string;
+}
+
+interface PersistedStewardState {
+  version: 1;
+  authorityPublicKeyHex: string;
+  sealedAuthorityPrivateKey: SealedBlob;
+  globalAuditSeq: number;
+  vaults: Record<string, StewardVaultRecord>;
+  auditLogs: Record<string, StewardAuditEntry[]>;
+}
+
+const STEWARD_VAULTS_FILENAME = "steward-vaults.json";
+const STEWARD_KEY_FILENAME = ".steward-vault.key";
+
+function isSealedBlob(value: unknown): value is SealedBlob {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const blob = value as Record<string, unknown>;
+  return (
+    typeof blob.ivHex === "string" &&
+    blob.ivHex.length > 0 &&
+    typeof blob.tagHex === "string" &&
+    blob.tagHex.length > 0 &&
+    typeof blob.ciphertextHex === "string" &&
+    blob.ciphertextHex.length > 0
+  );
+}
+
+function resolveOrCreateVaultSecret(dataDir: string | null, explicitSecret?: string): string {
+  const fromOption = typeof explicitSecret === "string" ? explicitSecret.trim() : "";
+  if (fromOption.length > 0) {
+    return fromOption;
+  }
+  const fromEnv =
+    typeof process.env.STEWARD_VAULT_SECRET === "string"
+      ? process.env.STEWARD_VAULT_SECRET.trim()
+      : "";
+  if (fromEnv.length > 0) {
+    return fromEnv;
+  }
+  if (!dataDir) {
+    return crypto.randomBytes(32).toString("hex");
+  }
+
+  const keyPath = path.join(dataDir, STEWARD_KEY_FILENAME);
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    if (fs.existsSync(keyPath)) {
+      const existing = fs.readFileSync(keyPath, "utf8").trim();
+      if (existing.length > 0) {
+        return existing;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString("hex");
+    try {
+      fs.writeFileSync(keyPath, `${generated}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+        flag: "wx",
+      });
+      fs.chmodSync(keyPath, 0o600);
+      return generated;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === "EEXIST" && fs.existsSync(keyPath)) {
+        const raced = fs.readFileSync(keyPath, "utf8").trim();
+        if (raced.length > 0) {
+          return raced;
+        }
+      }
+      const tmpPath = `${keyPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+      fs.writeFileSync(tmpPath, `${generated}\n`, { encoding: "utf8", mode: 0o600 });
+      fs.chmodSync(tmpPath, 0o600);
+      fs.renameSync(tmpPath, keyPath);
+      return generated;
+    }
+  } catch {
+    return crypto.randomBytes(32).toString("hex");
+  }
+}
+
 export class StewardPolicyEngine {
   private readonly masterVaultKey: Buffer;
+  private readonly dataFilePath: string | null;
   private readonly authorityPrivKey: crypto.KeyObject;
+  private readonly sealedAuthorityPrivateKey: SealedBlob;
   public readonly authorityPublicKeyHex: string;
   public readonly remoteApiUrl: string | null;
   private readonly remoteApiKey: string | null;
@@ -188,24 +276,144 @@ export class StewardPolicyEngine {
 
   constructor(options?: {
     vaultSecret?: string;
+    dataDir?: string;
     remoteApiUrl?: string | null;
     remoteApiKey?: string | null;
   }) {
-    const secret =
-      options?.vaultSecret ||
-      process.env.STEWARD_VAULT_SECRET ||
-      crypto.randomBytes(32).toString("hex");
+    const cleanDataDir =
+      typeof options?.dataDir === "string" && options.dataDir.trim().length > 0
+        ? options.dataDir.trim()
+        : null;
+    this.dataFilePath = cleanDataDir ? path.join(cleanDataDir, STEWARD_VAULTS_FILENAME) : null;
+
+    const secret = resolveOrCreateVaultSecret(cleanDataDir, options?.vaultSecret);
     this.masterVaultKey = crypto.scryptSync(secret, "steward-local-vault-v1", 32);
 
-    const authority = crypto.generateKeyPairSync("ed25519");
-    this.authorityPrivKey = authority.privateKey;
-    const authSpki = authority.publicKey.export({ format: "der", type: "spki" }) as Buffer;
-    this.authorityPublicKeyHex = authSpki.subarray(authSpki.length - 32).toString("hex");
+    const hydrated = this.loadFromDisk();
+    if (hydrated) {
+      this.authorityPrivKey = hydrated.authorityPrivKey;
+      this.authorityPublicKeyHex = hydrated.authorityPublicKeyHex;
+      this.sealedAuthorityPrivateKey = hydrated.sealedAuthorityPrivateKey;
+    } else {
+      const authority = crypto.generateKeyPairSync("ed25519");
+      this.authorityPrivKey = authority.privateKey;
+      const authSpki = authority.publicKey.export({ format: "der", type: "spki" }) as Buffer;
+      this.authorityPublicKeyHex = authSpki.subarray(authSpki.length - 32).toString("hex");
+
+      const authPkcs8 = authority.privateKey.export({ format: "der", type: "pkcs8" }) as Buffer;
+      const authSeedRaw = Buffer.from(authPkcs8.subarray(authPkcs8.length - 32));
+      try {
+        this.sealedAuthorityPrivateKey = this.sealMaterial(
+          JSON.stringify({ authoritySeedHex: authSeedRaw.toString("hex") }),
+        );
+      } finally {
+        authSeedRaw.fill(0);
+        authPkcs8.fill(0);
+      }
+      this.persistToDisk();
+    }
 
     const envUrl = options?.remoteApiUrl !== undefined ? options.remoteApiUrl : process.env.STEWARD_API_URL;
     const envKey = options?.remoteApiKey !== undefined ? options.remoteApiKey : process.env.STEWARD_API_KEY;
     this.remoteApiUrl = envUrl && envUrl.trim().length > 0 ? envUrl.trim().replace(/\/+$/, "") : null;
     this.remoteApiKey = envKey && envKey.trim().length > 0 ? envKey.trim() : null;
+  }
+
+  private loadFromDisk(): {
+    authorityPrivKey: crypto.KeyObject;
+    authorityPublicKeyHex: string;
+    sealedAuthorityPrivateKey: SealedBlob;
+  } | null {
+    const parsed = readJsonFile<Partial<PersistedStewardState>>(this.dataFilePath);
+    if (
+      !parsed ||
+      typeof parsed.authorityPublicKeyHex !== "string" ||
+      !/^[0-9a-f]{64}$/i.test(parsed.authorityPublicKeyHex) ||
+      !isSealedBlob(parsed.sealedAuthorityPrivateKey)
+    ) {
+      return null;
+    }
+
+    const unsealedAuth = this.unsealJson<{ authoritySeedHex?: string }>(
+      parsed.sealedAuthorityPrivateKey,
+    );
+    if (
+      !unsealedAuth ||
+      typeof unsealedAuth.authoritySeedHex !== "string" ||
+      !/^[0-9a-f]{64}$/i.test(unsealedAuth.authoritySeedHex)
+    ) {
+      throw new Error("Failed to unseal persisted Steward authority key");
+    }
+
+    const seedBuf = Buffer.from(unsealedAuth.authoritySeedHex, "hex");
+    const pkcs8 = Buffer.concat([ED25519_PKCS8_PREFIX, seedBuf]);
+    let authorityPrivKey: crypto.KeyObject;
+    let derivedPubHex: string;
+    try {
+      authorityPrivKey = crypto.createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" });
+      const pubKey = crypto.createPublicKey(authorityPrivKey);
+      const spki = pubKey.export({ format: "der", type: "spki" }) as Buffer;
+      derivedPubHex = spki.subarray(spki.length - 32).toString("hex");
+    } finally {
+      seedBuf.fill(0);
+      pkcs8.fill(0);
+    }
+
+    if (derivedPubHex.toLowerCase() !== parsed.authorityPublicKeyHex.toLowerCase()) {
+      throw new Error("Persisted Steward authority public key mismatch");
+    }
+
+    if (
+      typeof parsed.globalAuditSeq === "number" &&
+      Number.isFinite(parsed.globalAuditSeq) &&
+      parsed.globalAuditSeq >= 0
+    ) {
+      this.globalAuditSeq = Math.floor(parsed.globalAuditSeq);
+    }
+
+    if (parsed.vaults && typeof parsed.vaults === "object") {
+      for (const [userId, rec] of Object.entries(parsed.vaults)) {
+        if (
+          rec &&
+          typeof rec === "object" &&
+          typeof rec.userId === "string" &&
+          typeof rec.vaultId === "string" &&
+          typeof rec.solanaAddress === "string" &&
+          isSealedBlob(rec.sealedPrivateMaterial) &&
+          rec.policy &&
+          typeof rec.policy === "object"
+        ) {
+          this.vaults.set(userId, rec as StewardVaultRecord);
+        }
+      }
+    }
+
+    if (parsed.auditLogs && typeof parsed.auditLogs === "object") {
+      for (const [userId, entries] of Object.entries(parsed.auditLogs)) {
+        if (Array.isArray(entries)) {
+          this.auditLogs.set(userId, entries as StewardAuditEntry[]);
+        }
+      }
+    }
+
+    return {
+      authorityPrivKey,
+      authorityPublicKeyHex: derivedPubHex,
+      sealedAuthorityPrivateKey: parsed.sealedAuthorityPrivateKey,
+    };
+  }
+
+  private persistToDisk(): void {
+    if (!this.dataFilePath) return;
+    const payload: PersistedStewardState = {
+      version: 1,
+      authorityPublicKeyHex: this.authorityPublicKeyHex,
+      sealedAuthorityPrivateKey: this.sealedAuthorityPrivateKey,
+      globalAuditSeq: this.globalAuditSeq,
+      vaults: Object.fromEntries(this.vaults.entries()),
+      auditLogs: Object.fromEntries(this.auditLogs.entries()),
+    };
+    writeJsonFileAtomic(this.dataFilePath, payload, { mode: 0o600 });
   }
 
   public getMode(): "local-self-hosted" | "remote-passthrough" {
@@ -228,10 +436,7 @@ export class StewardPolicyEngine {
     };
   }
 
-  private unsealMaterial(blob: StewardVaultRecord["sealedPrivateMaterial"]): {
-    ed25519SeedHex: string;
-    x25519SeedHex: string;
-  } {
+  private unsealJson<T>(blob: SealedBlob): T {
     const decipher = crypto.createDecipheriv(
       "aes-256-gcm",
       this.masterVaultKey,
@@ -243,13 +448,20 @@ export class StewardPolicyEngine {
       decipher.final(),
     ]);
     try {
-      return JSON.parse(plain.toString("utf8")) as {
-        ed25519SeedHex: string;
-        x25519SeedHex: string;
-      };
+      return JSON.parse(plain.toString("utf8")) as T;
     } finally {
       plain.fill(0);
     }
+  }
+
+  private unsealMaterial(blob: StewardVaultRecord["sealedPrivateMaterial"]): {
+    ed25519SeedHex: string;
+    x25519SeedHex: string;
+  } {
+    return this.unsealJson<{
+      ed25519SeedHex: string;
+      x25519SeedHex: string;
+    }>(blob);
   }
 
   public provisionUserVault(
@@ -260,8 +472,13 @@ export class StewardPolicyEngine {
   ): StewardVaultRecord {
     const existing = this.vaults.get(userId);
     if (existing) {
-      if (linkedPrivySolanaAddress && isValidSolanaPubkey(linkedPrivySolanaAddress)) {
+      if (
+        linkedPrivySolanaAddress &&
+        isValidSolanaPubkey(linkedPrivySolanaAddress) &&
+        existing.linkedPrivySolanaAddress !== linkedPrivySolanaAddress
+      ) {
         existing.linkedPrivySolanaAddress = linkedPrivySolanaAddress;
+        this.persistToDisk();
       }
       return existing;
     }
@@ -343,7 +560,10 @@ export class StewardPolicyEngine {
   public linkPrivySolanaAddress(userId: string, solanaAddress: string): void {
     const vault = this.vaults.get(userId);
     if (!vault || !isValidSolanaPubkey(solanaAddress)) return;
-    vault.linkedPrivySolanaAddress = solanaAddress;
+    if (vault.linkedPrivySolanaAddress !== solanaAddress) {
+      vault.linkedPrivySolanaAddress = solanaAddress;
+      this.persistToDisk();
+    }
   }
 
   public updatePolicyForPlan(
@@ -487,6 +707,7 @@ export class StewardPolicyEngine {
 
     existing.push(signed);
     this.auditLogs.set(vault.userId, existing);
+    this.persistToDisk();
     return signed;
   }
 

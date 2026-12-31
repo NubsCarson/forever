@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import type {
   BillingUsageResponse,
   CreditPackId,
@@ -6,12 +7,14 @@ import type {
   PlanId,
   StewardAuditEntry,
   StripeCheckoutResponse,
+  StripePortalResponse,
   StripeWebhookResponse,
   SubscriptionPlan,
   SubscriptionStatus,
 } from "../shared/types.js";
 import { SOL_PER_MIB } from "./relayer.js";
 import { PLAN_POLICY_CAPS, StewardPolicyEngine } from "./steward.js";
+import { readJsonFile, writeJsonFileAtomic } from "./storage.js";
 
 /**
  * Prepaid-Only Monthly Subscriptions + Unified Usage % + Extra Usage Credits Engine.
@@ -175,7 +178,26 @@ interface UserBillingState {
   extraCreditsCents: number;
   extraCreditsUsedCents: number;
   autoUseExtraCredits: boolean;
+  stripeCustomerId?: string;
 }
+
+interface ProcessedStripeEventRecord {
+  eventId: string;
+  eventType: string;
+  userId?: string;
+  planId?: PlanId | null;
+  creditPackId?: CreditPackId | null;
+  ignored?: boolean;
+  processedAt: string;
+}
+
+interface PersistedBillingState {
+  version: 1;
+  states: Record<string, UserBillingState>;
+  processedStripeEvents: Record<string, ProcessedStripeEventRecord>;
+}
+
+const BILLING_STATE_FILENAME = "billing-state.json";
 
 export interface StripeWebhookEventPayload {
   id: string;
@@ -291,24 +313,121 @@ function extractStripeMetadata(eventObj: Record<string, unknown> | undefined): R
   return merged;
 }
 
+function extractStripeCustomerId(eventObj: Record<string, unknown> | undefined): string | null {
+  if (!eventObj || typeof eventObj !== "object") return null;
+  const raw = eventObj.customer;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return raw.trim();
+  }
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const id = (raw as Record<string, unknown>).id;
+    if (typeof id === "string" && id.trim().length > 0) {
+      return id.trim();
+    }
+  }
+  return null;
+}
+
 export class BillingEngine {
   private readonly states = new Map<string, UserBillingState>();
-  private readonly processedStripeEvents = new Map<
-    string,
-    {
-      eventId: string;
-      eventType: string;
-      userId?: string;
-      planId?: PlanId | null;
-      creditPackId?: CreditPackId | null;
-      ignored?: boolean;
-      processedAt: string;
-    }
-  >();
+  private readonly processedStripeEvents = new Map<string, ProcessedStripeEventRecord>();
   private readonly steward: StewardPolicyEngine;
+  private readonly dataFilePath: string | null;
 
-  constructor(steward: StewardPolicyEngine) {
+  constructor(steward: StewardPolicyEngine, dataDirOrOptions?: string | { dataDir?: string }) {
     this.steward = steward;
+    const rawDataDir =
+      typeof dataDirOrOptions === "string" ? dataDirOrOptions : dataDirOrOptions?.dataDir;
+    const cleanDataDir =
+      typeof rawDataDir === "string" && rawDataDir.trim().length > 0 ? rawDataDir.trim() : null;
+    this.dataFilePath = cleanDataDir ? path.join(cleanDataDir, BILLING_STATE_FILENAME) : null;
+    this.loadFromDisk();
+  }
+
+  private loadFromDisk(): void {
+    const parsed = readJsonFile<Partial<PersistedBillingState>>(this.dataFilePath);
+    if (!parsed || typeof parsed !== "object") return;
+
+    if (parsed.states && typeof parsed.states === "object") {
+      for (const [key, raw] of Object.entries(parsed.states)) {
+        if (!raw || typeof raw !== "object") continue;
+        const userId = typeof raw.userId === "string" && raw.userId ? raw.userId : key;
+        const planId =
+          typeof raw.planId === "string" && PLAN_MAP.has(raw.planId as PlanId)
+            ? (raw.planId as PlanId)
+            : null;
+        const subscriptionStatus: SubscriptionStatus =
+          raw.subscriptionStatus === "active" && planId !== null ? "active" : "inactive";
+        const stripeCustomerId =
+          typeof raw.stripeCustomerId === "string" && raw.stripeCustomerId.trim().length > 0
+            ? raw.stripeCustomerId.trim()
+            : undefined;
+        this.states.set(userId, {
+          userId,
+          subscriptionStatus,
+          planId: subscriptionStatus === "active" ? planId : null,
+          savesUsed:
+            typeof raw.savesUsed === "number" && Number.isFinite(raw.savesUsed) && raw.savesUsed >= 0
+              ? Math.floor(raw.savesUsed)
+              : 0,
+          mediaBytesUsed:
+            typeof raw.mediaBytesUsed === "number" &&
+            Number.isFinite(raw.mediaBytesUsed) &&
+            raw.mediaBytesUsed >= 0
+              ? Math.floor(raw.mediaBytesUsed)
+              : 0,
+          dmsUsed:
+            typeof raw.dmsUsed === "number" && Number.isFinite(raw.dmsUsed) && raw.dmsUsed >= 0
+              ? Math.floor(raw.dmsUsed)
+              : 0,
+          renewsAt: typeof raw.renewsAt === "string" ? raw.renewsAt : "",
+          extraCreditsCents:
+            typeof raw.extraCreditsCents === "number" &&
+            Number.isFinite(raw.extraCreditsCents) &&
+            raw.extraCreditsCents >= 0
+              ? Math.round(raw.extraCreditsCents)
+              : 0,
+          extraCreditsUsedCents:
+            typeof raw.extraCreditsUsedCents === "number" &&
+            Number.isFinite(raw.extraCreditsUsedCents) &&
+            raw.extraCreditsUsedCents >= 0
+              ? Math.round(raw.extraCreditsUsedCents)
+              : 0,
+          autoUseExtraCredits:
+            typeof raw.autoUseExtraCredits === "boolean" ? raw.autoUseExtraCredits : true,
+          ...(stripeCustomerId ? { stripeCustomerId } : {}),
+        });
+      }
+    }
+
+    if (parsed.processedStripeEvents && typeof parsed.processedStripeEvents === "object") {
+      for (const [key, raw] of Object.entries(parsed.processedStripeEvents)) {
+        if (!raw || typeof raw !== "object") continue;
+        const eventId = typeof raw.eventId === "string" && raw.eventId ? raw.eventId : key;
+        const eventType = typeof raw.eventType === "string" ? raw.eventType : "";
+        if (!eventId || !eventType) continue;
+        this.processedStripeEvents.set(eventId, {
+          eventId,
+          eventType,
+          ...(typeof raw.userId === "string" ? { userId: raw.userId } : {}),
+          ...(raw.planId !== undefined ? { planId: raw.planId } : {}),
+          ...(raw.creditPackId !== undefined ? { creditPackId: raw.creditPackId } : {}),
+          ...(raw.ignored !== undefined ? { ignored: Boolean(raw.ignored) } : {}),
+          processedAt:
+            typeof raw.processedAt === "string" ? raw.processedAt : new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  private persistToDisk(): void {
+    if (!this.dataFilePath) return;
+    const payload: PersistedBillingState = {
+      version: 1,
+      states: Object.fromEntries(this.states.entries()),
+      processedStripeEvents: Object.fromEntries(this.processedStripeEvents.entries()),
+    };
+    writeJsonFileAtomic(this.dataFilePath, payload, { mode: 0o600 });
   }
 
   public getPlansResponse() {
@@ -340,6 +459,7 @@ export class BillingEngine {
         extraCreditsUsedCents: 0,
         autoUseExtraCredits: true,
       });
+      this.persistToDisk();
     }
     return this.getUsage(userId);
   }
@@ -525,6 +645,7 @@ export class BillingEngine {
 
     active.savesUsed += savesCost;
     active.mediaBytesUsed += mediaBytesCost;
+    this.persistToDisk();
     return this.getUsage(userId);
   }
 
@@ -534,13 +655,20 @@ export class BillingEngine {
       throw new Error("Fail-closed: cannot send messages without active subscription");
     }
     active.dmsUsed += 1;
+    this.persistToDisk();
     return this.getUsage(userId);
   }
 
   public setAutoUseExtraCredits(userId: string, enabled: boolean): BillingUsageResponse {
     const state = this.getOrCreateState(userId);
     state.autoUseExtraCredits = Boolean(enabled);
+    this.persistToDisk();
     return this.getUsage(userId);
+  }
+
+  public getStripeCustomerId(userId: string): string | null {
+    const customerId = this.states.get(userId)?.stripeCustomerId;
+    return customerId && customerId.trim().length > 0 ? customerId.trim() : null;
   }
 
   public isActiveSubscriber(userId: string): boolean {
@@ -590,6 +718,7 @@ export class BillingEngine {
     const state = this.getOrCreateState(userId);
     state.extraCreditsCents = Math.max(0, state.extraCreditsCents - amountCents);
     state.extraCreditsUsedCents += amountCents;
+    this.persistToDisk();
     return { ok: true, usage: this.getUsage(userId) };
   }
 
@@ -607,6 +736,7 @@ export class BillingEngine {
     }
     const state = this.getOrCreateState(userId);
     state.extraCreditsCents += creditCents;
+    this.persistToDisk();
 
     const extraCapLamports = creditCents * LAMPORTS_PER_EXTRA_CENT;
     if (this.steward.getVault(userId)) {
@@ -661,12 +791,14 @@ export class BillingEngine {
 
     const preservedExtraCapLamports =
       Math.max(0, state.extraCreditsCents) * LAMPORTS_PER_EXTRA_CENT;
-    return this.steward.updatePolicyForPlan(
+    const auditEntry = this.steward.updatePolicyForPlan(
       userId,
       plan.id,
       `${auditReason} (${prevPlan} -> ${plan.id}, ${plan.priceDisplay})`,
       preservedExtraCapLamports,
     );
+    this.persistToDisk();
+    return auditEntry;
   }
 
   private addCreditPackInternal(
@@ -677,11 +809,13 @@ export class BillingEngine {
     const state = this.getOrCreateState(userId);
     state.extraCreditsCents += pack.amountCents;
     const extraCapLamports = pack.amountCents * LAMPORTS_PER_EXTRA_CENT;
-    return this.steward.addExtraCreditsCap(
+    const auditEntry = this.steward.addExtraCreditsCap(
       userId,
       extraCapLamports,
       `${auditReason} (${pack.name}, ${formatUsdCents(pack.amountCents)}); increased Steward cap by ${extraCapLamports} lamports`,
     );
+    this.persistToDisk();
+    return auditEntry;
   }
 
   /**
@@ -725,11 +859,17 @@ export class BillingEngine {
       };
     }
 
+    // Omit payment_method_types so Stripe automatic payment methods (Card, Apple Pay, Link)
+    // apply dynamically based on the Stripe Dashboard configuration.
     const form = new URLSearchParams();
     form.set("client_reference_id", userId);
     form.set("success_url", input.successUrl);
     form.set("cancel_url", input.cancelUrl);
     form.set("metadata[userId]", userId);
+    const existingCustomerId = this.getStripeCustomerId(userId);
+    if (existingCustomerId) {
+      form.set("customer", existingCustomerId);
+    }
 
     if (plan) {
       form.set("mode", "subscription");
@@ -780,6 +920,78 @@ export class BillingEngine {
         ok: false,
         statusCode: 502,
         error: `Stripe Checkout unreachable: ${err instanceof Error ? err.message : "network error"}`,
+      };
+    }
+  }
+
+  /**
+   * Creates a Stripe Customer Billing Portal session for managing or canceling subscriptions.
+   * Fails closed with 503 when Stripe billing is unconfigured and 400 when customer/returnUrl is missing.
+   */
+  public async createStripePortalSession(
+    userId: string,
+    returnUrl: string,
+    stripeSecretKey: string,
+  ): Promise<StripePortalResponse | { ok: false; statusCode: number; error: string }> {
+    const secret = stripeSecretKey.trim();
+    if (!secret) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: "Billing portal is not enabled on this server yet.",
+      };
+    }
+
+    if (!isSafeHttpUrl(returnUrl)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: "Invalid returnUrl (expected http or https URL).",
+      };
+    }
+
+    const customerId = this.getStripeCustomerId(userId);
+    if (!customerId) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: "No active Stripe customer record found for this account yet.",
+      };
+    }
+
+    const form = new URLSearchParams();
+    form.set("customer", customerId);
+    form.set("return_url", returnUrl);
+
+    try {
+      const res = await fetch("https://api.stripe.com/v1/billing_portal/sessions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: form.toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        url?: string;
+        error?: { message?: string };
+      } | null;
+
+      if (!res.ok || !data?.url) {
+        return {
+          ok: false,
+          statusCode: 502,
+          error: data?.error?.message || `Stripe Billing Portal failed (HTTP ${res.status})`,
+        };
+      }
+
+      return { ok: true, url: data.url };
+    } catch (err) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: `Stripe Billing Portal unreachable: ${err instanceof Error ? err.message : "network error"}`,
       };
     }
   }
@@ -848,6 +1060,7 @@ export class BillingEngine {
         ignored: true,
         processedAt: new Date().toISOString(),
       });
+      this.persistToDisk();
       return {
         ok: true,
         eventId,
@@ -859,6 +1072,7 @@ export class BillingEngine {
     }
 
     const metadata = extractStripeMetadata(event.data?.object);
+    const stripeCustomerId = extractStripeCustomerId(event.data?.object);
     const userId = metadata.userId || "";
     const rawPlanId = metadata.planId || "";
     const rawCreditPackId = metadata.creditPackId || "";
@@ -908,6 +1122,11 @@ export class BillingEngine {
     const auditEntries: StewardAuditEntry[] = [];
     const nowIso = new Date().toISOString();
 
+    if (stripeCustomerId) {
+      const state = this.getOrCreateState(userId);
+      state.stripeCustomerId = stripeCustomerId;
+    }
+
     if (plan) {
       auditEntries.push(
         this.activatePlanInternal(userId, plan, `Stripe ${eventType} (${eventId}) monthly plan`),
@@ -928,6 +1147,7 @@ export class BillingEngine {
       creditPackId: pack ? pack.id : null,
       processedAt: nowIso,
     });
+    this.persistToDisk();
 
     return {
       ok: true,

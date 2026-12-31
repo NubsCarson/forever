@@ -317,17 +317,19 @@ export function createApp(options?: CreateAppOptions) {
   const webDistDir = options?.webDistDir || path.join(PROJECT_ROOT, "web", "dist");
 
   const steward = new StewardPolicyEngine({
+    dataDir,
     vaultSecret: options?.stewardVaultSecret,
     remoteApiUrl: options?.remoteStewardApiUrl,
     remoteApiKey: options?.remoteStewardApiKey,
   });
-  const billing = new BillingEngine(steward);
+  const billing = new BillingEngine(steward, dataDir);
   const relayer = new GaslessSponsorRelayer(steward, {
     dryRun,
     solanaRpcUrl: options?.solanaRpcUrl,
     iqSenderUrl: options?.iqSenderUrl,
   });
   const auth = new AuthService(steward, billing, relayer, {
+    dataDir,
     privyAppId: options?.privyAppId,
     privyAppSecret: options?.privyAppSecret,
     privyJwksUrl: options?.privyJwksUrl,
@@ -432,6 +434,7 @@ export function createApp(options?: CreateAppOptions) {
           privyEnabled: auth.isPrivyEnabled(),
           billingEnabled: resolveStripeSecretKey().length > 0,
           localBillingEnabled: isLocalTestBillingAllowed(),
+          persistenceEnabled: true,
           port,
           stewardMode: steward.getMode(),
           stripeWebhookConfigured: resolveStripeWebhookSecret().length > 0,
@@ -449,6 +452,7 @@ export function createApp(options?: CreateAppOptions) {
           billingEnabled: resolveStripeSecretKey().length > 0,
           localBillingEnabled: isLocalTestBillingAllowed(),
           broadcastEnabled: relayer.isBroadcastConfigured(),
+          portalEnabled: resolveStripeSecretKey().length > 0,
         });
         return;
       }
@@ -637,6 +641,42 @@ export function createApp(options?: CreateAppOptions) {
                 ? body.cancelUrl.trim()
                 : `${origin}/?checkout=cancel`,
           },
+          resolveStripeSecretKey(),
+        );
+        if (!result.ok) {
+          sendJson(res, result.statusCode, { error: result.error });
+          return;
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === "/api/billing/portal" && method === "POST") {
+        const user = auth.getUserFromRequest(req, url);
+        if (!user) {
+          sendJson(res, 401, { error: "Sign in to manage your subscription" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const forwardedProto =
+          typeof req.headers["x-forwarded-proto"] === "string"
+            ? req.headers["x-forwarded-proto"].split(",")[0]?.trim()
+            : "";
+        const proto =
+          forwardedProto === "https" || forwardedProto === "http"
+            ? `${forwardedProto}:`
+            : url.protocol;
+        const origin =
+          (typeof req.headers.origin === "string" && /^https?:\/\//i.test(req.headers.origin)
+            ? req.headers.origin
+            : null) || `${proto}//${url.host}`;
+        const returnUrl =
+          typeof body.returnUrl === "string" && body.returnUrl.trim()
+            ? body.returnUrl.trim()
+            : `${origin}/`;
+        const result = await billing.createStripePortalSession(
+          user.userId,
+          returnUrl,
           resolveStripeSecretKey(),
         );
         if (!result.ok) {
