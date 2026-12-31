@@ -23,7 +23,8 @@ services:
       SOLANA_RPC_URL: "${SOLANA_RPC_URL:-}"
       IQLABS_SENDER_URL: "${IQLABS_SENDER_URL:-}"
       FOREVER_SPONSOR_SECRET_KEY: "${FOREVER_SPONSOR_SECRET_KEY:-}"
-      IQ_GATEWAY_URL: "${IQ_GATEWAY_URL:-https://gateway.iqlabs.dev}"
+      IQ_GATEWAY_URLS: "${IQ_GATEWAY_URLS:-https://gateway.solanainternet.com,https://gateway.iqlabs.dev}"
+      IQ_GATEWAY_URL: "${IQ_GATEWAY_URL:-}"
       IQ_SOLTUBE_TABLE_ID: "${IQ_SOLTUBE_TABLE_ID:-DUBycn9gVgKcptCKSWmVAUjBRuaVW9T5h8ja6ZsAouXz}"
       IQ_BLOCKCHAN_TABLE_ID: "${IQ_BLOCKCHAN_TABLE_ID:-H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4}"
     volumes:

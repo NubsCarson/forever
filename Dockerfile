@@ -16,6 +16,12 @@ COPY web ./web
 
 RUN npm run build && npm --prefix web run build
 
+FROM node:22-alpine AS prod-deps
+WORKDIR /deps
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
+
 FROM node:22-alpine AS runner
 WORKDIR /app
 
@@ -27,6 +33,7 @@ ENV NODE_ENV=production \
     FOREVER_WRITE_RPM=90
 
 COPY package.json ./
+COPY --from=prod-deps /deps/node_modules ./node_modules
 COPY --from=builder /build/dist/server ./dist/server
 COPY --from=builder /build/dist/shared ./dist/shared
 COPY --from=builder /build/web/dist ./web/dist
