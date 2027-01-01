@@ -219,6 +219,18 @@ function serveStaticWebDist(
   }
 
   if (!fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) {
+    // Never SPA-fallback missing hashed assets or static files to index.html
+    const requestedExt = path.extname(safeRel).toLowerCase();
+    if (
+      safeRel.startsWith("assets/") ||
+      (requestedExt && requestedExt !== ".html")
+    ) {
+      res.statusCode = 404;
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.end("Not found");
+      return;
+    }
     targetPath = path.join(resolvedDist, "index.html");
     if (!fs.existsSync(targetPath)) {
       res.statusCode = 404;
