@@ -188,14 +188,14 @@ export function PostThreadView({
     <section
       aria-label="Post thread"
       data-thread-fullscreen="true"
-      className="absolute inset-0 z-40 flex flex-col bg-black text-[#e7e9ea]"
+      className="flex min-h-dvh w-full flex-col bg-black text-[#e7e9ea]"
     >
       {/* Top header */}
       <header
-        className="shrink-0 border-b border-[#2f3336] bg-black"
+        className="sticky top-0 z-20 shrink-0 border-b border-[#2f3336] bg-black/95 backdrop-blur-md"
         style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
       >
-        <div className="mx-auto flex h-[52px] w-full max-w-[600px] items-center gap-2 px-2">
+        <div className="flex h-[52px] w-full items-center gap-2 px-2">
           <button
             type="button"
             onClick={onBack}
@@ -209,8 +209,8 @@ export function PostThreadView({
       </header>
 
       {/* Scrollable parent post + vertical thread */}
-      <div className="forever-scroller min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[600px]">
+      <div className="min-w-0 flex-1">
+        <div className="w-full">
           {!activePost && loading ? (
             <div className="space-y-3 p-4">
               <div className="flex items-center gap-3">
@@ -519,14 +519,14 @@ export function PostThreadView({
         </div>
       </div>
 
-      {/* Pinned native bottom reply composer */}
+      {/* Sticky bottom reply composer */}
       {!isLocked && (
         <form
           onSubmit={(e) => void handleSubmitReply(e)}
-          className="shrink-0 border-t border-[#2f3336] bg-black px-3 py-2.5"
+          className="sticky bottom-0 z-20 shrink-0 border-t border-[#2f3336] bg-black/95 px-3 py-2.5 backdrop-blur-md"
           style={{ paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom, 0px))' }}
         >
-          <div className="mx-auto w-full max-w-[600px]">
+          <div className="w-full">
             {error && (
               <p role="alert" className="mb-2 text-[12.5px] font-medium text-[#f4212e]">
                 {error}

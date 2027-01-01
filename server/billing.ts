@@ -879,7 +879,7 @@ export class BillingEngine {
       form.set("line_items[0][price_data][recurring][interval]", "month");
       const checkoutProductName =
         plan.id === "forever"
-          ? "Forever Starter"
+          ? "Forever"
           : plan.name.startsWith("Forever")
             ? plan.name
             : `Forever ${plan.name}`;

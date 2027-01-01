@@ -130,10 +130,10 @@ export function SaveVaultSheet({
     !saving && (mode === 'note' ? noteBody.trim().length > 0 : pickedFile !== null)
 
   return (
-    <OledSheet open={open} ariaLabel="Save to Vault" onOpenChange={onOpenChange} zIndexClass="z-50">
+    <OledSheet open={open} ariaLabel="Save to Vault" onOpenChange={onOpenChange}>
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="mx-auto flex h-full w-full max-w-[600px] flex-col bg-black"
+        className="flex h-full w-full flex-col bg-black"
       >
         <header
           className="shrink-0 border-b border-[#2f3336] bg-black"

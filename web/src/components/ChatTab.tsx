@@ -360,7 +360,7 @@ export function ChatTab({
       data-chat-fullscreen={mobileFullScreen ? 'true' : undefined}
       className={
         mobileFullScreen
-          ? 'absolute inset-0 z-40 flex flex-col bg-black @[44rem]:static @[44rem]:z-auto @[44rem]:min-h-0 @[44rem]:flex-1'
+          ? 'fixed inset-0 z-40 flex flex-col bg-black md:static md:z-auto md:min-h-0 md:flex-1'
           : 'flex min-h-0 flex-1 flex-col bg-black'
       }
     >
@@ -369,13 +369,13 @@ export function ChatTab({
         className="shrink-0 border-b border-[#2f3336] bg-black"
         style={{ paddingTop: mobileFullScreen ? 'env(safe-area-inset-top, 0px)' : undefined }}
       >
-        <div className="flex h-[54px] items-center justify-between gap-2 px-2 @[44rem]:px-4">
-          <div className="flex min-w-0 items-center gap-1.5 @[44rem]:gap-2.5">
+        <div className="flex h-[54px] items-center justify-between gap-2 px-2 md:px-4">
+          <div className="flex min-w-0 items-center gap-1.5 md:gap-2.5">
             <button
               type="button"
               onClick={() => onSelectPeer(null)}
               aria-label="Back to messages inbox"
-              className="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-[#e7e9ea] transition-colors hover:bg-[#16181c] @[44rem]:hidden"
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-[#e7e9ea] transition-colors hover:bg-[#16181c] md:hidden"
             >
               <ArrowLeft className="size-5" aria-hidden="true" />
             </button>
@@ -536,11 +536,11 @@ export function ChatTab({
   }
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-black @[44rem]:flex-row @[44rem]:divide-x @[44rem]:divide-[#2f3336]">
+    <div className="flex h-full min-h-0 w-full flex-col bg-black md:flex-row md:divide-x md:divide-[#2f3336]">
       <div
         className={`${
-          activeConversation ? 'hidden @[44rem]:flex' : 'flex'
-        } min-h-0 flex-1 flex-col @[44rem]:w-[310px] @[44rem]:flex-none`}
+          activeConversation ? 'hidden md:flex' : 'flex'
+        } min-h-0 flex-1 flex-col md:w-[320px] md:flex-none lg:w-[360px]`}
       >
         {renderInbox()}
       </div>
@@ -548,12 +548,18 @@ export function ChatTab({
       {activeConversation ? (
         renderThread(activeConversation, true)
       ) : orderedConversations[0] ? (
-        <div className="hidden min-h-0 flex-1 @[44rem]:flex @[44rem]:flex-col">
+        <div className="hidden min-h-0 flex-1 md:flex md:flex-col">
           {renderThread(orderedConversations[0], false)}
         </div>
       ) : (
-        <div className="hidden min-h-0 flex-1 items-center justify-center @[44rem]:flex">
-          <p className="text-[14px] text-[#71767b]">Select a conversation</p>
+        <div className="hidden min-h-0 flex-1 items-center justify-center md:flex">
+          <div className="flex flex-col items-center px-6 text-center">
+            <MessageCircle className="size-8 text-[#71767b]" aria-hidden="true" />
+            <p className="mt-3 text-[15px] font-bold text-[#e7e9ea]">Select a conversation</p>
+            <p className="mt-1 text-[13.5px] text-[#71767b]">
+              Choose a thread on the left or start a new encrypted chat.
+            </p>
+          </div>
         </div>
       )}
     </div>

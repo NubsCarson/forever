@@ -54,8 +54,8 @@ export function VaultTab({
 
   return (
     <div
-      className="mx-auto flex w-full max-w-[600px] flex-col gap-4 bg-black"
-      style={{ paddingTop: 'max(0.875rem, env(safe-area-inset-top, 0px))' }}
+      className="flex w-full flex-col gap-5 bg-black px-4 pb-6 md:px-6 md:py-5"
+      style={{ paddingTop: 'max(1rem, env(safe-area-inset-top, 0px))' }}
     >
       {/* Plan & Usage Card */}
       {!session ? null : staticMode ? (
@@ -110,13 +110,13 @@ export function VaultTab({
                 Subscribe to Forever
               </h2>
             </div>
-            <span className="shrink-0 rounded-full border border-[#2f3336] bg-black px-2.5 py-1 text-[11.5px] font-semibold text-[#e7e9ea]">
-              From $4.99/mo
+            <span className="shrink-0 rounded-full border border-[#2f3336] bg-black px-2.5 py-1 text-[11.5px] font-semibold text-[#e7e9ea] tabular-nums">
+              $4.99/mo
             </span>
           </div>
 
           <p className="mt-2 text-[13.5px] leading-relaxed text-[#71767b]">
-            Choose a monthly plan to publish posts, send private messages, and save photos and notes
+            One simple membership to publish posts, send private messages, and save photos and notes
             in your Vault.
           </p>
 
@@ -135,7 +135,7 @@ export function VaultTab({
             className="mt-3.5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[#eff3f4] px-4 text-[14px] font-bold text-black transition-opacity hover:bg-white"
           >
             <CreditCard className="size-4" aria-hidden="true" />
-            <span>Choose a Plan</span>
+            <span>Subscribe · $4.99/mo</span>
           </button>
         </section>
       ) : (
@@ -326,7 +326,7 @@ export function VaultTab({
             <p className="text-[15px] font-bold text-[#e7e9ea]">No matching items</p>
           </div>
         ) : (
-          <ul role="list" className="grid grid-cols-2 gap-2.5 @[38rem]:grid-cols-3">
+          <ul role="list" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             {filteredItems.map((item) => {
               const rawHref = vaultRawHref(item.rawUrl)
               const isImage =

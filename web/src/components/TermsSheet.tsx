@@ -34,9 +34,8 @@ export function TermsSheet({
       open={open}
       ariaLabel="Terms and Community Guidelines"
       onOpenChange={onOpenChange}
-      zIndexClass="z-[60]"
     >
-      <div className="mx-auto flex h-full w-full max-w-[600px] flex-col bg-black">
+      <div className="flex h-full w-full flex-col bg-black">
         <header
           className="shrink-0 border-b border-[#2f3336] bg-black"
           style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}

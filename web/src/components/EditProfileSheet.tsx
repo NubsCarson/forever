@@ -8,14 +8,7 @@ import type {
 import { OledSheet } from './OledSheet'
 import { UserAvatar } from './UserAvatar'
 
-export const CREATOR_SUBSCRIPTION_TIERS: readonly {
-  label: string
-  cents: CreatorSubscriptionPriceCents
-}[] = [
-  { label: '$2.99/mo', cents: 299 },
-  { label: '$4.99/mo', cents: 499 },
-  { label: '$9.99/mo', cents: 999 },
-]
+export const DEFAULT_CREATOR_SUBSCRIPTION_CENTS: CreatorSubscriptionPriceCents = 499
 
 const MAX_AVATAR_BYTES = 80 * 1024
 
@@ -94,8 +87,6 @@ export function EditProfileSheet({
   const [website, setWebsite] = useState('')
   const [avatarUrl, setAvatarUrl] = useState('')
   const [subscriptionsEnabled, setSubscriptionsEnabled] = useState(false)
-  const [subscriptionPriceCents, setSubscriptionPriceCents] =
-    useState<CreatorSubscriptionPriceCents>(499)
   const [processingPhoto, setProcessingPhoto] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -108,7 +99,6 @@ export function EditProfileSheet({
       setWebsite(profile.website)
       setAvatarUrl(profile.avatarUrl ?? '')
       setSubscriptionsEnabled(Boolean(profile.subscriptionsEnabled))
-      setSubscriptionPriceCents(profile.subscriptionPriceCents ?? 499)
       setError(null)
     }
   }, [open, profile])
@@ -149,7 +139,7 @@ export function EditProfileSheet({
         website: website.trim(),
         avatarUrl,
         subscriptionsEnabled,
-        subscriptionPriceCents,
+        subscriptionPriceCents: DEFAULT_CREATOR_SUBSCRIPTION_CENTS,
       })
       onOpenChange(false)
     } catch (err) {
@@ -164,11 +154,10 @@ export function EditProfileSheet({
       open={open}
       ariaLabel="Edit profile"
       onOpenChange={onOpenChange}
-      zIndexClass="z-[55]"
     >
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="mx-auto flex h-full w-full max-w-[600px] flex-col bg-black"
+        className="flex h-full w-full flex-col bg-black"
       >
         <header
           className="shrink-0 border-b border-[#2f3336] bg-black"
@@ -310,7 +299,7 @@ export function EditProfileSheet({
                 <div className="min-w-0">
                   <p className="text-[15px] font-bold text-[#e7e9ea]">Creator Subscriptions</p>
                   <p className="mt-0.5 text-[13px] leading-snug text-[#71767b]">
-                    Offer subscriber-only posts for a monthly price. You keep 90%.
+                    $4.99/mo for subscriber-only posts. You keep 90%.
                   </p>
                 </div>
                 <button
@@ -329,38 +318,6 @@ export function EditProfileSheet({
                     }`}
                   />
                 </button>
-              </div>
-
-              <div className="mt-3.5">
-                <p className="text-[12.5px] font-medium text-[#71767b]">Monthly tier</p>
-                <div
-                  role="radiogroup"
-                  aria-label="Subscription price tier"
-                  className="mt-2 grid grid-cols-3 gap-2"
-                >
-                  {CREATOR_SUBSCRIPTION_TIERS.map((tier) => {
-                    const selected = tier.cents === subscriptionPriceCents
-                    return (
-                      <button
-                        key={tier.cents}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        onClick={() => {
-                          setSubscriptionPriceCents(tier.cents)
-                          setSubscriptionsEnabled(true)
-                        }}
-                        className={`flex min-h-[40px] items-center justify-center rounded-xl border text-[13.5px] font-bold tabular-nums transition-colors ${
-                          selected
-                            ? 'border-[#1d9bf0] bg-black text-white'
-                            : 'border-[#2f3336] bg-black/40 text-[#71767b] hover:text-[#e7e9ea]'
-                        }`}
-                      >
-                        {tier.label}
-                      </button>
-                    )
-                  })}
-                </div>
               </div>
             </div>
 

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Check, ChevronDown, Globe, Image as ImageIcon, Lock, X } from 'lucide-react'
 import type { AuthSessionView, CreatorSubscriptionPriceCents } from '@/lib/types'
-import { CREATOR_SUBSCRIPTION_TIERS } from './EditProfileSheet'
+import { DEFAULT_CREATOR_SUBSCRIPTION_CENTS } from './EditProfileSheet'
 import { OledSheet } from './OledSheet'
 import { formatCentsUsd } from './PostCard'
 import { UserAvatar } from './UserAvatar'
@@ -42,9 +42,8 @@ export function ComposeSheet({
   const [draft, setDraft] = useState('')
   const [subscribersOnly, setSubscribersOnly] = useState(false)
   const [audienceMenuOpen, setAudienceMenuOpen] = useState(false)
-  const [selectedTierCents, setSelectedTierCents] = useState<CreatorSubscriptionPriceCents>(
-    creatorSubscriptionPriceCents,
-  )
+  const subscriptionPriceCents: CreatorSubscriptionPriceCents =
+    creatorSubscriptionPriceCents || DEFAULT_CREATOR_SUBSCRIPTION_CENTS
   const [attachedFile, setAttachedFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -55,12 +54,11 @@ export function ComposeSheet({
     setError(null)
     setSubscribersOnly(false)
     setAudienceMenuOpen(false)
-    setSelectedTierCents(creatorSubscriptionPriceCents)
     const raf = window.requestAnimationFrame(() => {
       textareaRef.current?.focus()
     })
     return () => window.cancelAnimationFrame(raf)
-  }, [open, creatorSubscriptionPriceCents])
+  }, [open])
 
   useEffect(() => {
     if (!attachedFile) {
@@ -116,7 +114,7 @@ export function ComposeSheet({
         body: trimmed,
         mediaFile: attachedFile,
         subscribersOnly,
-        ...(subscribersOnly ? { subscriptionPriceCents: selectedTierCents } : {}),
+        ...(subscribersOnly ? { subscriptionPriceCents } : {}),
       })
       setDraft('')
       setSubscribersOnly(false)
@@ -141,10 +139,10 @@ export function ComposeSheet({
   const isVideoAttachment = Boolean(attachedFile?.type.startsWith('video/'))
 
   return (
-    <OledSheet open={open} ariaLabel="New post" onOpenChange={onOpenChange} zIndexClass="z-50">
+    <OledSheet open={open} ariaLabel="New post" onOpenChange={onOpenChange}>
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="mx-auto flex h-full w-full max-w-[600px] flex-col bg-black"
+        className="flex h-full w-full flex-col bg-black"
       >
         {/* Top bar */}
         <header
@@ -260,7 +258,7 @@ export function ComposeSheet({
                         <div className="min-w-0">
                           <p className="text-[14px] font-bold text-[#e7e9ea]">Subscribers only</p>
                           <p className="text-[12px] text-[#71767b]">
-                            Locked to {formatCentsUsd(selectedTierCents)}/mo subscribers
+                            Locked to {formatCentsUsd(subscriptionPriceCents)}/mo subscribers
                           </p>
                         </div>
                       </div>
@@ -272,30 +270,10 @@ export function ComposeSheet({
                 )}
 
                 {subscribersOnly && !creatorSubscriptionsEnabled && (
-                  <div className="mt-2.5 rounded-xl border border-[#2f3336] bg-[#16181c] p-3">
-                    <p className="text-[12.5px] font-semibold text-[#e7e9ea]">
-                      Creator Subscriptions will turn on when you post
-                    </p>
-                    <div className="mt-2 grid grid-cols-3 gap-1.5">
-                      {CREATOR_SUBSCRIPTION_TIERS.map((tier) => {
-                        const active = selectedTierCents === tier.cents
-                        return (
-                          <button
-                            key={tier.cents}
-                            type="button"
-                            onClick={() => setSelectedTierCents(tier.cents)}
-                            className={`min-h-[32px] rounded-lg border text-[12px] font-bold tabular-nums transition-colors ${
-                              active
-                                ? 'border-[#1d9bf0] bg-black text-white'
-                                : 'border-[#2f3336] bg-black/40 text-[#71767b] hover:text-[#e7e9ea]'
-                            }`}
-                          >
-                            {tier.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
+                  <p className="mt-2 text-[12.5px] leading-snug text-[#71767b]">
+                    Creator Subscriptions ({formatCentsUsd(subscriptionPriceCents)}/mo · you keep
+                    90%) turn on when you post.
+                  </p>
                 )}
               </div>
 

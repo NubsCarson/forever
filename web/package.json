@@ -11,8 +11,6 @@
   },
   "dependencies": {
     "@privy-io/react-auth": "^3.54.0",
-    "@ui-sdk/core": "0.1.0-beta.13",
-    "@ui-sdk/react": "0.1.0-beta.13",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

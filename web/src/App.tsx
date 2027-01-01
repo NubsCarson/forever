@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Capacitor } from '@capacitor/core'
-import { Plus } from 'lucide-react'
 import { AppShell } from './components/AppShell'
 import { AuthGateScreen } from './components/AuthGateScreen'
 import { BillingSheet } from './components/BillingSheet'
@@ -104,7 +103,6 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<TabId>('feed')
   const [feedTab, setFeedTab] = useState<FeedViewTab>('for-you')
-  const [desktopMode, setDesktopMode] = useState<'phone' | 'full'>('phone')
 
   const [sessionBooting, setSessionBooting] = useState(true)
   const [staticMode, setStaticMode] = useState(() => isStaticOnChainMode())
@@ -1084,9 +1082,8 @@ export function App() {
       <AppShell
         activeTab={activeTab}
         onTabChange={handleTabChange}
-        desktopMode={desktopMode}
-        onDesktopModeChange={setDesktopMode}
         session={session}
+        usage={usage}
         unreadChats={unreadChats}
         hideChromeOnMobile={hideChromeOnMobile}
         hasFullScreenOverlay={topOverlay !== null}
@@ -1094,21 +1091,13 @@ export function App() {
         gateScreen={gateScreen}
         fullScreenView={fullScreenView}
         toastMessage={toastMessage}
-        floatingAction={
-          activeTab === 'feed' ? (
-            <button
-              type="button"
-              onClick={() => {
-                tapHaptic('light')
-                setComposeOpen(true)
-              }}
-              aria-label="New post"
-              className="inline-flex size-14 items-center justify-center rounded-full bg-[#1d9bf0] text-white shadow-[0_8px_24px_-4px_rgba(0,0,0,0.75)] transition-transform hover:opacity-95 active:scale-95"
-            >
-              <Plus className="size-6 stroke-[2.5]" aria-hidden="true" />
-            </button>
-          ) : undefined
-        }
+        onOpenCompose={() => {
+          tapHaptic('light')
+          setComposeOpen(true)
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenBilling={openBilling}
+        onOpenTerms={() => setTermsOpen(true)}
         overlays={
           <>
             <ComposeSheet

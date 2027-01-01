@@ -110,7 +110,7 @@ export function FeedTab({
   )
 
   return (
-    <div className="mx-auto flex w-full max-w-[600px] flex-col bg-black pb-6 @[44rem]:border-x @[44rem]:border-[#2f3336]">
+    <div className="flex w-full flex-col bg-black pb-6">
       {/* Flush X-style 2-tab strip starting at y=0 */}
       <div
         role="tablist"

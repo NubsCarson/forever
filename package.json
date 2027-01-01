@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Forever mobile PWA backend with official @iqlabs-official/solana-sdk Code-In writes, Privy ES256 JWKS auth, Steward policy engine, Stripe Checkout and Billing Portal, and fail-closed E2E encrypted messaging.",
+  "description": "Permanent posts, encrypted chats, and personal media vault on Solana via IQ Code-In.",
+  "homepage": "https://keepforever.app",
   "scripts": {
     "dev": "tsx watch server/index.ts",
     "start": "tsx server/index.ts",

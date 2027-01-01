@@ -76,7 +76,7 @@ export function SettingsDialog({
 }: SettingsDialogProps) {
   const passphraseId = useId()
   const gatewayInputId = useId()
-  const [subview, setSubview] = useState<'main' | 'backup' | 'blocked'>('main')
+  const [subview, setSubview] = useState<'main' | 'backup' | 'blocked' | 'network'>('main')
   const [unblockingHandle, setUnblockingHandle] = useState<string | null>(null)
   const [passphrase, setPassphrase] = useState('')
   const [downloading, setDownloading] = useState(false)
@@ -212,11 +212,11 @@ export function SettingsDialog({
 
   const planSubtitle = usage?.isSubscribed
     ? `${usage.planName} · ${usage.usagePercent}% monthly usage`
-    : 'No active plan · View plans'
+    : 'Forever Membership · $4.99/mo'
 
   return (
-    <OledSheet open={open} ariaLabel="Settings" onOpenChange={onOpenChange} zIndexClass="z-50">
-      <div className="mx-auto flex h-full w-full max-w-[600px] flex-col bg-black">
+    <OledSheet open={open} ariaLabel="Settings" onOpenChange={onOpenChange}>
+      <div className="flex h-full w-full flex-col bg-black">
         {/* Sticky header */}
         <header
           className="shrink-0 border-b border-[#2f3336] bg-black"
@@ -244,7 +244,9 @@ export function SettingsDialog({
                 ? 'Recovery Backup'
                 : subview === 'blocked'
                   ? 'Blocked accounts'
-                  : 'Settings'}
+                  : subview === 'network'
+                    ? 'Content Gateway'
+                    : 'Settings'}
             </h2>
           </div>
         </header>
@@ -380,93 +382,31 @@ export function SettingsDialog({
                   <ChevronRight className="size-5 shrink-0 text-[#71767b]" aria-hidden="true" />
                 </button>
 
-                {/* IQ Gateway */}
-                <div className="flex items-start gap-3 px-4 py-4">
-                  <span className="mt-0.5 inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[#16181c] text-[#e7e9ea]">
-                    <Globe className="size-[18px]" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[15px] font-semibold text-[#e7e9ea]">Content Gateway</p>
-                      {inStaticMode && (
-                        <span className="shrink-0 rounded-full bg-[#00ba7c]/15 px-2 py-0.5 text-[11px] font-semibold text-[#00ba7c]">
-                          Direct Mode
-                        </span>
-                      )}
+                {/* Content Gateway (tucked into Network subview) */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null)
+                    setSubview('network')
+                  }}
+                  className="flex min-h-[68px] w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#16181c]"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-[#16181c] text-[#e7e9ea]">
+                      <Globe className="size-[18px]" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-[15px] font-semibold text-[#e7e9ea]">
+                        Content Gateway
+                      </p>
+                      <p className="mt-0.5 truncate text-[13px] text-[#71767b]">
+                        {formatGatewayHost(gatewayPool[0] ?? 'https://gateway.solanainternet.com')}
+                        {inStaticMode ? ' · Direct Mode' : ''}
+                      </p>
                     </div>
-
-                    <p className="mt-1 text-[12.5px] leading-snug text-[#71767b]">
-                      Active gateway servers for loading permanent feeds and media:
-                    </p>
-
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {gatewayPool.map((gw, idx) => (
-                        <span
-                          key={gw}
-                          className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium ${
-                            idx === 0
-                              ? 'border-[#1d9bf0]/50 bg-[#1d9bf0]/15 text-[#e7e9ea]'
-                              : 'border-[#2f3336] bg-[#16181c] text-[#71767b]'
-                          }`}
-                        >
-                          <span className="truncate">{formatGatewayHost(gw)}</span>
-                        </span>
-                      ))}
-                    </div>
-
-                    <form
-                      onSubmit={(e) => void handleSaveGateway(e)}
-                      className="mt-3 flex flex-col gap-2"
-                    >
-                      <label htmlFor={gatewayInputId} className="text-[12px] text-[#71767b]">
-                        Preferred gateway URL (optional)
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          id={gatewayInputId}
-                          type="url"
-                          value={gatewayInput}
-                          onChange={(e) => {
-                            setGatewayInput(e.target.value)
-                            setGatewayError(null)
-                            setGatewaySavedNotice(null)
-                          }}
-                          placeholder={gatewayPool[0] ?? 'https://gateway.iqlabs.dev'}
-                          className="min-h-[38px] min-w-0 flex-1 rounded-xl border border-[#2f3336] bg-[#16181c] px-3 text-[13px] text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
-                        />
-                        <button
-                          type="submit"
-                          disabled={savingGateway}
-                          className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-full bg-[#eff3f4] px-3.5 text-[12.5px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-45"
-                        >
-                          {savingGateway ? 'Saving...' : 'Save'}
-                        </button>
-                        {hasCustomGateway && (
-                          <button
-                            type="button"
-                            disabled={savingGateway}
-                            onClick={() => void handleResetGateway()}
-                            aria-label="Reset IQ Gateway URL to default pool"
-                            className="inline-flex size-[38px] shrink-0 items-center justify-center rounded-full border border-[#2f3336] bg-black text-[#e7e9ea] transition-colors hover:border-[#71767b] hover:bg-[#16181c] disabled:opacity-45"
-                          >
-                            <RotateCcw className="size-3.5" aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
-
-                      {gatewayError && (
-                        <p role="alert" className="text-[12px] font-medium text-[#f4212e]">
-                          {gatewayError}
-                        </p>
-                      )}
-                      {gatewaySavedNotice && (
-                        <p role="status" className="text-[12px] font-medium text-[#00ba7c]">
-                          {gatewaySavedNotice}
-                        </p>
-                      )}
-                    </form>
                   </div>
-                </div>
+                  <ChevronRight className="size-5 shrink-0 text-[#71767b]" aria-hidden="true" />
+                </button>
 
                 {/* Privacy */}
                 <div className="flex items-start gap-3 px-4 py-4">
@@ -501,6 +441,77 @@ export function SettingsDialog({
                   </button>
                 </div>
               )}
+            </div>
+          ) : subview === 'network' ? (
+            <div className="flex flex-col gap-4 px-4 pt-5">
+              <p className="text-[14px] leading-relaxed text-[#71767b]">
+                Forever loads permanent feeds and media from redundant IQ gateways with automatic
+                failover. You can optionally set a preferred gateway URL below.
+              </p>
+
+              <div className="flex flex-wrap gap-1.5">
+                {gatewayPool.map((gw, idx) => (
+                  <span
+                    key={gw}
+                    className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] font-medium ${
+                      idx === 0
+                        ? 'border-[#1d9bf0]/50 bg-[#1d9bf0]/15 text-[#e7e9ea]'
+                        : 'border-[#2f3336] bg-[#16181c] text-[#71767b]'
+                    }`}
+                  >
+                    <span className="truncate">{formatGatewayHost(gw)}</span>
+                  </span>
+                ))}
+              </div>
+
+              <form onSubmit={(e) => void handleSaveGateway(e)} className="flex flex-col gap-2.5">
+                <label htmlFor={gatewayInputId} className="text-[13px] font-medium text-[#e7e9ea]">
+                  Preferred gateway URL (optional)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id={gatewayInputId}
+                    type="url"
+                    value={gatewayInput}
+                    onChange={(e) => {
+                      setGatewayInput(e.target.value)
+                      setGatewayError(null)
+                      setGatewaySavedNotice(null)
+                    }}
+                    placeholder={gatewayPool[0] ?? 'https://gateway.iqlabs.dev'}
+                    className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[#2f3336] bg-[#16181c] px-3.5 text-[14px] text-[#e7e9ea] outline-none placeholder:text-[#71767b] focus:border-[#1d9bf0]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingGateway}
+                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full bg-[#eff3f4] px-4 text-[13.5px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-45"
+                  >
+                    {savingGateway ? 'Saving...' : 'Save'}
+                  </button>
+                  {hasCustomGateway && (
+                    <button
+                      type="button"
+                      disabled={savingGateway}
+                      onClick={() => void handleResetGateway()}
+                      aria-label="Reset IQ Gateway URL to default pool"
+                      className="inline-flex size-[44px] shrink-0 items-center justify-center rounded-full border border-[#2f3336] bg-black text-[#e7e9ea] transition-colors hover:border-[#71767b] hover:bg-[#16181c] disabled:opacity-45"
+                    >
+                      <RotateCcw className="size-4" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                {gatewayError && (
+                  <p role="alert" className="text-[12.5px] font-medium text-[#f4212e]">
+                    {gatewayError}
+                  </p>
+                )}
+                {gatewaySavedNotice && (
+                  <p role="status" className="text-[12.5px] font-medium text-[#00ba7c]">
+                    {gatewaySavedNotice}
+                  </p>
+                )}
+              </form>
             </div>
           ) : subview === 'blocked' ? (
             <div className="flex flex-col">

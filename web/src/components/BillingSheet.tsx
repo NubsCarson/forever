@@ -26,13 +26,6 @@ interface BillingSheetProps {
   onOpenBillingPortal?: () => Promise<void>
 }
 
-function getPlanDisplayName(plan: SubscriptionPlan): string {
-  if (plan.id === 'forever') return 'Starter'
-  if (plan.id === 'plus') return 'Plus'
-  if (plan.id === 'pro') return 'Pro'
-  return plan.name
-}
-
 export function BillingSheet({
   open,
   initialTab = 'plans',
@@ -50,7 +43,6 @@ export function BillingSheet({
   onOpenBillingPortal,
 }: BillingSheetProps) {
   const [sheetTab, setSheetTab] = useState<'plans' | 'credits'>(initialTab)
-  const [selectedPlanId, setSelectedPlanId] = useState<PlanId>(currentPlanId ?? 'forever')
   const [selectedPackId, setSelectedPackId] = useState<CreditPackId>('credits_5')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -61,30 +53,33 @@ export function BillingSheet({
     if (open && !wasOpenRef.current) {
       setError(null)
       setSheetTab(initialTab)
-      setSelectedPlanId(currentPlanId ?? plans[0]?.id ?? 'forever')
       setSelectedPackId(creditPacks[0]?.id ?? 'credits_5')
     }
     wasOpenRef.current = open
-  }, [open, initialTab, currentPlanId, plans, creditPacks])
+  }, [open, initialTab, creditPacks])
 
-  const activePlan = plans.find((p) => p.id === selectedPlanId) ?? plans[0] ?? null
+  // Single simple Forever plan ($4.99/mo); preserve legacy currentPlanId display if already active
+  const primaryPlan =
+    (currentPlanId ? plans.find((p) => p.id === currentPlanId) : null) ??
+    plans.find((p) => p.id === 'forever') ??
+    plans[0] ??
+    null
   const activePack = creditPacks.find((p) => p.id === selectedPackId) ?? creditPacks[0] ?? null
   const hasActiveSubscription = Boolean(isSubscribed ?? currentPlanId)
-  const isSelectedCurrentPlan =
-    sheetTab === 'plans' && hasActiveSubscription && activePlan?.id === currentPlanId
   const canPurchase = billingEnabled || localBillingEnabled
   const showManagePortal = hasActiveSubscription && portalEnabled && Boolean(onOpenBillingPortal)
   const usesExternalBrowserCheckout = billingEnabled && Capacitor.isNativePlatform()
 
   const handleAction = async () => {
-    if (!canPurchase || submitting || portalLoading || isSelectedCurrentPlan) return
+    if (!canPurchase || submitting || portalLoading) return
+    if (sheetTab === 'plans' && hasActiveSubscription) return
     setError(null)
     setSubmitting(true)
     try {
       const params =
         sheetTab === 'plans'
-          ? activePlan
-            ? { planId: activePlan.id }
+          ? primaryPlan
+            ? { planId: primaryPlan.id }
             : null
           : activePack
             ? { packId: activePack.id }
@@ -120,7 +115,7 @@ export function BillingSheet({
   }
 
   const activePriceDisplay =
-    sheetTab === 'plans' ? activePlan?.priceDisplay : activePack?.priceDisplay
+    sheetTab === 'plans' ? primaryPlan?.priceDisplay : activePack?.priceDisplay
 
   const ctaLabel = submitting
     ? billingEnabled
@@ -128,26 +123,24 @@ export function BillingSheet({
       : sheetTab === 'plans'
         ? 'Activating...'
         : 'Adding Credits...'
-    : isSelectedCurrentPlan
-      ? 'Current Plan'
-      : sheetTab === 'plans'
-        ? activePriceDisplay
-          ? `${hasActiveSubscription ? 'Switch Plan' : 'Subscribe'} · ${activePriceDisplay}`
-          : hasActiveSubscription
-            ? 'Switch Plan'
-            : 'Subscribe'
+    : sheetTab === 'plans'
+      ? hasActiveSubscription
+        ? 'Subscribed'
         : activePriceDisplay
-          ? `Add Credits · ${activePriceDisplay}`
-          : 'Add Credits'
+          ? `Subscribe · ${activePriceDisplay}`
+          : 'Subscribe'
+      : activePriceDisplay
+        ? `Add Credits · ${activePriceDisplay}`
+        : 'Add Credits'
 
   return (
     <OledSheet
       open={open}
-      ariaLabel="Subscription and Extra Credits"
+      ariaLabel="Forever Membership and Extra Credits"
       onOpenChange={onOpenChange}
-      zIndexClass="z-[55]"
+      size="compact"
     >
-      <div className="mx-auto flex h-full w-full max-w-[600px] flex-col bg-black">
+      <div className="flex h-full w-full flex-col bg-black">
         {/* Top bar */}
         <header
           className="shrink-0 border-b border-[#2f3336] bg-black"
@@ -164,13 +157,13 @@ export function BillingSheet({
             </button>
 
             <h2 className="text-[17px] font-bold tracking-tight text-[#e7e9ea]">
-              {sheetTab === 'plans' ? 'Subscribe' : 'Extra Credits'}
+              {sheetTab === 'plans' ? 'Forever Membership' : 'Extra Credits'}
             </h2>
 
             <span className="size-11 shrink-0" aria-hidden="true" />
           </div>
 
-          {/* Flush X-style 2-tab strip */}
+          {/* 2-tab strip */}
           <div
             className="grid w-full grid-cols-2"
             role="tablist"
@@ -178,7 +171,7 @@ export function BillingSheet({
           >
             {(
               [
-                { id: 'plans', label: 'Plans' },
+                { id: 'plans', label: 'Membership' },
                 { id: 'credits', label: 'Extra Credits' },
               ] as const
             ).map((tab) => {
@@ -210,144 +203,121 @@ export function BillingSheet({
           </div>
         </header>
 
-        {/* Scrollable options */}
-        <div className="forever-scroller min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-6">
-          <p className="text-[14px] leading-snug text-[#71767b]">
-            {sheetTab === 'plans'
-              ? 'Choose a monthly plan for permanent posts, media uploads, and private chats.'
-              : `One-time credits that never expire. Current balance: ${extraCreditsDisplay}.`}
-          </p>
-
+        {/* Scrollable body */}
+        <div className="forever-scroller min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-6">
           {sheetTab === 'plans' ? (
-            <div
-              className="mt-4 flex flex-col gap-3"
-              role="radiogroup"
-              aria-label="Monthly subscription plans"
-            >
-              {plans.map((plan) => {
-                const selected = plan.id === selectedPlanId
-                const isCurrent = plan.id === currentPlanId
-                const displayName = getPlanDisplayName(plan)
-                return (
-                  <button
-                    key={plan.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => {
-                      setSelectedPlanId(plan.id)
-                      setError(null)
-                    }}
-                    className={`flex w-full flex-col gap-2 rounded-2xl border p-4 text-left transition-colors ${
-                      selected
-                        ? 'border-[#1d9bf0] bg-[#16181c]'
-                        : 'border-[#2f3336] bg-black hover:bg-[#16181c]/60'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          aria-hidden="true"
-                          className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${
-                            selected
-                              ? 'border-[#1d9bf0] bg-[#1d9bf0] text-white'
-                              : 'border-[#71767b]'
-                          }`}
-                        >
-                          {selected && <Check className="size-3.5 stroke-[2.5]" />}
-                        </span>
-                        <span className="truncate text-[16px] font-bold text-[#e7e9ea]">
-                          {displayName}
-                        </span>
-                        {plan.popular && (
-                          <span className="shrink-0 rounded-full bg-[#1d9bf0]/15 px-2 py-0.5 text-[11px] font-semibold text-[#1d9bf0]">
-                            Popular
-                          </span>
-                        )}
-                        {isCurrent && (
-                          <span className="shrink-0 rounded-full bg-[#00ba7c]/15 px-2 py-0.5 text-[11px] font-semibold text-[#00ba7c]">
-                            Current
-                          </span>
-                        )}
-                      </div>
-                      <span className="shrink-0 text-[16px] font-bold text-[#e7e9ea] tabular-nums">
-                        {plan.priceDisplay}
+            primaryPlan && (
+              <div className="rounded-2xl border border-[#2f3336] bg-[#16181c] p-5">
+                <div className="flex items-baseline justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h3 className="truncate text-[20px] font-bold tracking-tight text-white">
+                      {primaryPlan.id === 'forever' ? 'Forever' : primaryPlan.name}
+                    </h3>
+                    {hasActiveSubscription && (
+                      <span className="shrink-0 rounded-full bg-[#00ba7c]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#00ba7c]">
+                        Active
                       </span>
-                    </div>
-
-                    <p className="pl-7.5 text-[13px] leading-snug text-[#71767b]">{plan.tagline}</p>
-
-                    {plan.features.length > 0 && (
-                      <ul className="mt-0.5 flex flex-col gap-1 pl-7.5">
-                        {plan.features.slice(0, 3).map((feature) => (
-                          <li
-                            key={feature}
-                            className="flex items-center gap-1.5 text-[12.5px] text-[#e7e9ea]/85"
-                          >
-                            <Check className="size-3.5 shrink-0 text-[#1d9bf0]" aria-hidden="true" />
-                            <span>{feature}</span>
-                          </li>
-                        ))}
-                      </ul>
                     )}
-                  </button>
-                )
-              })}
-            </div>
+                  </div>
+                  <span className="shrink-0 text-[20px] font-bold text-white tabular-nums">
+                    {primaryPlan.priceDisplay}
+                  </span>
+                </div>
+
+                <p className="mt-2 text-[14px] leading-relaxed text-[#71767b]">
+                  One simple membership for permanent posts, encrypted chats, and your personal
+                  media vault.
+                </p>
+
+                <ul className="mt-4 flex flex-col gap-2.5 border-t border-[#2f3336] pt-4">
+                  {(primaryPlan.features.length > 0
+                    ? primaryPlan.features.slice(0, 4)
+                    : [
+                        '100 permanent saves every month',
+                        '5 MB permanent photo and note vault',
+                        'Unlimited end-to-end encrypted chats',
+                      ]
+                  ).map((feature) => (
+                    <li
+                      key={feature}
+                      className="flex items-start gap-2.5 text-[14px] leading-snug text-[#e7e9ea]"
+                    >
+                      <Check
+                        className="mt-0.5 size-4 shrink-0 text-[#1d9bf0]"
+                        aria-hidden="true"
+                      />
+                      <span>{feature}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                <p className="mt-4 text-[12.5px] leading-snug text-[#71767b]">
+                  Need more room later? Top up anytime with Extra Credits that never expire.
+                </p>
+              </div>
+            )
           ) : (
-            <div
-              className="mt-4 flex flex-col gap-3"
-              role="radiogroup"
-              aria-label="Extra credit packs"
-            >
-              {creditPacks.map((pack) => {
-                const selected = pack.id === selectedPackId
-                return (
-                  <button
-                    key={pack.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => {
-                      setSelectedPackId(pack.id)
-                      setError(null)
-                    }}
-                    className={`flex w-full flex-col gap-1.5 rounded-2xl border p-4 text-left transition-colors ${
-                      selected
-                        ? 'border-[#1d9bf0] bg-[#16181c]'
-                        : 'border-[#2f3336] bg-black hover:bg-[#16181c]/60'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          aria-hidden="true"
-                          className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${
-                            selected
-                              ? 'border-[#1d9bf0] bg-[#1d9bf0] text-white'
-                              : 'border-[#71767b]'
-                          }`}
-                        >
-                          {selected && <Check className="size-3.5 stroke-[2.5]" />}
-                        </span>
-                        <span className="truncate text-[16px] font-bold text-[#e7e9ea]">
-                          {pack.name.replace(/Extra Usage/gi, 'Extra Credits')}
-                        </span>
-                        {pack.popular && (
-                          <span className="shrink-0 rounded-full bg-[#1d9bf0]/15 px-2 py-0.5 text-[11px] font-semibold text-[#1d9bf0]">
-                            Popular
+            <>
+              <p className="text-[14px] leading-snug text-[#71767b]">
+                One-time credits for tips, creator subscriptions, and extra vault uploads. Current
+                balance:{' '}
+                <strong className="font-semibold text-[#e7e9ea] tabular-nums">
+                  {extraCreditsDisplay}
+                </strong>
+                .
+              </p>
+
+              <div
+                className="mt-4 flex flex-col gap-2.5"
+                role="radiogroup"
+                aria-label="Extra credit packs"
+              >
+                {creditPacks.map((pack) => {
+                  const selected = pack.id === selectedPackId
+                  return (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => {
+                        setSelectedPackId(pack.id)
+                        setError(null)
+                      }}
+                      className={`flex w-full flex-col gap-1 rounded-2xl border p-4 text-left transition-colors ${
+                        selected
+                          ? 'border-[#1d9bf0] bg-[#16181c]'
+                          : 'border-[#2f3336] bg-black hover:bg-[#16181c]/60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span
+                            aria-hidden="true"
+                            className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${
+                              selected
+                                ? 'border-[#1d9bf0] bg-[#1d9bf0] text-white'
+                                : 'border-[#71767b]'
+                            }`}
+                          >
+                            {selected && <Check className="size-3.5 stroke-[2.5]" />}
                           </span>
-                        )}
+                          <span className="truncate text-[15px] font-bold text-[#e7e9ea]">
+                            {pack.name.replace(/Extra Usage/gi, 'Extra Credits')}
+                          </span>
+                        </div>
+                        <span className="shrink-0 text-[15px] font-bold text-[#e7e9ea] tabular-nums">
+                          {pack.priceDisplay}
+                        </span>
                       </div>
-                      <span className="shrink-0 text-[16px] font-bold text-[#e7e9ea] tabular-nums">
-                        {pack.priceDisplay}
-                      </span>
-                    </div>
-                    <p className="pl-7.5 text-[13px] leading-snug text-[#71767b]">{pack.summary}</p>
-                  </button>
-                )
-              })}
-            </div>
+                      <p className="pl-7.5 text-[13px] leading-snug text-[#71767b]">
+                        {pack.summary}
+                      </p>
+                    </button>
+                  )
+                })}
+              </div>
+            </>
           )}
 
           {error && (
@@ -359,7 +329,7 @@ export function BillingSheet({
 
         {/* Sticky bottom CTA */}
         <footer
-          className="shrink-0 border-t border-[#2f3336] bg-black px-4 pt-3"
+          className="shrink-0 border-t border-[#2f3336] bg-black px-5 pt-3"
           style={{ paddingBottom: 'max(0.875rem, env(safe-area-inset-bottom, 0px))' }}
         >
           {canPurchase ? (
@@ -371,17 +341,19 @@ export function BillingSheet({
                     ? 'Apple Pay & Card via Stripe · Cancel anytime'
                     : 'Apple Pay & Card via Stripe · Instant test activation'}
               </p>
-              <button
-                type="button"
-                disabled={submitting || portalLoading || isSelectedCurrentPlan || !activePriceDisplay}
-                onClick={() => void handleAction()}
-                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-[#eff3f4] px-5 text-[15px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-40"
-              >
-                <span>{ctaLabel}</span>
-                {usesExternalBrowserCheckout && !submitting && !isSelectedCurrentPlan && (
-                  <ExternalLink className="size-4" aria-hidden="true" />
-                )}
-              </button>
+              {!(sheetTab === 'plans' && hasActiveSubscription) && (
+                <button
+                  type="button"
+                  disabled={submitting || portalLoading || !activePriceDisplay}
+                  onClick={() => void handleAction()}
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-[#eff3f4] px-5 text-[15px] font-bold text-black transition-opacity hover:bg-white disabled:opacity-40"
+                >
+                  <span>{ctaLabel}</span>
+                  {usesExternalBrowserCheckout && !submitting && (
+                    <ExternalLink className="size-4" aria-hidden="true" />
+                  )}
+                </button>
+              )}
               {showManagePortal && (
                 <button
                   type="button"
@@ -395,17 +367,15 @@ export function BillingSheet({
               )}
             </div>
           ) : showManagePortal ? (
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                disabled={portalLoading}
-                onClick={() => void handleManagePortal()}
-                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full border border-[#2f3336] bg-[#16181c] px-5 text-[15px] font-bold text-[#e7e9ea] transition-colors hover:border-[#71767b] disabled:opacity-40"
-              >
-                <span>{portalLoading ? 'Opening Billing Portal...' : 'Manage subscription'}</span>
-                {!portalLoading && <ExternalLink className="size-4" aria-hidden="true" />}
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={portalLoading}
+              onClick={() => void handleManagePortal()}
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full border border-[#2f3336] bg-[#16181c] px-5 text-[15px] font-bold text-[#e7e9ea] transition-colors hover:border-[#71767b] disabled:opacity-40"
+            >
+              <span>{portalLoading ? 'Opening Billing Portal...' : 'Manage subscription'}</span>
+              {!portalLoading && <ExternalLink className="size-4" aria-hidden="true" />}
+            </button>
           ) : (
             <p
               role="status"

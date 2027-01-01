@@ -305,18 +305,14 @@ export function ProfileView({
     <section
       aria-label={`Profile ${profile?.handle ?? handle}`}
       data-profile-fullscreen={embedded ? undefined : 'true'}
-      className={
-        embedded
-          ? 'mx-auto flex w-full max-w-[600px] flex-col bg-black pb-6 text-[#e7e9ea] @[44rem]:border-x @[44rem]:border-[#2f3336]'
-          : 'absolute inset-0 z-40 flex flex-col bg-black text-[#e7e9ea]'
-      }
+      className="flex min-h-dvh w-full flex-col bg-black pb-6 text-[#e7e9ea]"
     >
       {!embedded && (
         <header
-          className="shrink-0 border-b border-[#2f3336] bg-black"
+          className="sticky top-0 z-20 shrink-0 border-b border-[#2f3336] bg-black/95 backdrop-blur-md"
           style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
         >
-          <div className="mx-auto flex h-[52px] w-full max-w-[600px] items-center justify-between gap-2 px-2">
+          <div className="flex h-[52px] w-full items-center justify-between gap-2 px-2">
             <div className="flex min-w-0 items-center gap-1">
               <button
                 type="button"
@@ -354,14 +350,8 @@ export function ProfileView({
         </header>
       )}
 
-      <div
-        className={
-          embedded
-            ? 'flex flex-col'
-            : 'forever-scroller min-h-0 flex-1 overflow-y-auto pb-8'
-        }
-      >
-        <div className={embedded ? 'w-full' : 'mx-auto w-full max-w-[600px]'}>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="w-full">
           {loading && !profile ? (
             <div className="space-y-4">
               <div className="relative z-0 h-24 w-full animate-pulse bg-[#16181c]" />

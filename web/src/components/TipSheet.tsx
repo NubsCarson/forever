@@ -57,10 +57,10 @@ export function TipSheet({
   }
 
   return (
-    <OledSheet open={open} ariaLabel="Send a tip" onOpenChange={onOpenChange} zIndexClass="z-[55]">
+    <OledSheet open={open} ariaLabel="Send a tip" onOpenChange={onOpenChange} size="compact">
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="mx-auto flex h-full w-full max-w-[600px] flex-col bg-black"
+        className="flex h-full w-full flex-col bg-black"
       >
         <header
           className="shrink-0 border-b border-[#2f3336] bg-black"

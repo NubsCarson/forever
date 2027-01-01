@@ -78,13 +78,13 @@ export function AuthGateScreen({
     <section
       aria-label="Sign in to Forever"
       data-auth-gate="true"
-      className="forever-scroller flex min-h-full w-full flex-1 flex-col items-center justify-center overflow-y-auto bg-black px-6 py-10 text-[#e7e9ea]"
+      className="flex min-h-dvh w-full flex-1 flex-col items-center justify-center bg-black px-6 py-10 text-[#e7e9ea]"
       style={{
         paddingTop: 'max(2.5rem, env(safe-area-inset-top, 0px))',
         paddingBottom: 'max(2.5rem, env(safe-area-inset-bottom, 0px))',
       }}
     >
-      <div className="flex w-full max-w-[320px] flex-col items-center">
+      <div className="flex w-full max-w-[360px] flex-col items-center md:max-w-[420px] md:rounded-2xl md:border md:border-[#2f3336] md:bg-[#0c0d10] md:px-9 md:py-10">
         <ForeverBrandMark className="size-12 rounded-2xl" />
 
         <h1 className="mt-5 text-[30px] leading-none font-bold tracking-tight text-white">
