@@ -257,7 +257,9 @@ export interface CreateAppOptions {
   remoteStewardApiKey?: string | null;
   stripeSecretKey?: string | null;
   stripeWebhookSecret?: string | null;
+  stripeApplePayDomainVerification?: string | null;
   allowLocalTestBilling?: boolean;
+  allowHandleLogin?: boolean;
   privyAppId?: string | null;
   privyAppSecret?: string | null;
   privyJwksUrl?: string | null;
@@ -333,7 +335,31 @@ export function createApp(options?: CreateAppOptions) {
     privyAppId: options?.privyAppId,
     privyAppSecret: options?.privyAppSecret,
     privyJwksUrl: options?.privyJwksUrl,
+    allowHandleLogin: options?.allowHandleLogin,
   });
+
+  const resolveApplePayDomainVerification = (): string | null => {
+    const rawEnv =
+      options?.stripeApplePayDomainVerification !== undefined
+        ? options.stripeApplePayDomainVerification || ""
+        : process.env.STRIPE_APPLE_PAY_DOMAIN_VERIFICATION || "";
+    const fromEnv = rawEnv.trim();
+    if (fromEnv.length > 0) {
+      return fromEnv;
+    }
+    const filePath = path.join(dataDir, "apple-developer-merchantid-domain-association");
+    try {
+      if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+        const fromFile = fs.readFileSync(filePath, "utf8").trim();
+        if (fromFile.length > 0) {
+          return fromFile;
+        }
+      }
+    } catch {
+      // Treat unreadable domain verification file as unconfigured
+    }
+    return null;
+  };
   const moderation = new ModerationService(dataDir);
   const watch = new WatchService({ videoDir: options?.videoDir });
   const feed = new FeedService(watch, billing, relayer, dataDir, moderation);
@@ -406,6 +432,32 @@ export function createApp(options?: CreateAppOptions) {
           sendJson(res, 405, { error: "Method not allowed" });
           return;
         }
+        if (pathname === "/.well-known/apple-developer-merchantid-domain-association") {
+          const verificationPayload = resolveApplePayDomainVerification();
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          if (!verificationPayload) {
+            res.statusCode = 404;
+            res.setHeader("Cache-Control", "no-store");
+            if (method === "HEAD") {
+              res.end();
+              return;
+            }
+            res.end("Not found");
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader("Cache-Control", "public, max-age=3600");
+          res.setHeader(
+            "Content-Length",
+            String(Buffer.byteLength(verificationPayload, "utf8")),
+          );
+          if (method === "HEAD") {
+            res.end();
+            return;
+          }
+          res.end(verificationPayload);
+          return;
+        }
         serveStaticWebDist(webDistDir, pathname, method, res);
         return;
       }
@@ -449,6 +501,7 @@ export function createApp(options?: CreateAppOptions) {
         sendJson(res, 200, {
           privyEnabled: auth.isPrivyEnabled(),
           privyAppId: auth.getPrivyAppId(),
+          handleLoginEnabled: auth.isHandleLoginEnabled(),
           billingEnabled: resolveStripeSecretKey().length > 0,
           localBillingEnabled: isLocalTestBillingAllowed(),
           broadcastEnabled: relayer.isBroadcastConfigured(),
@@ -473,6 +526,12 @@ export function createApp(options?: CreateAppOptions) {
       }
 
       if (pathname === "/api/auth/session" && method === "POST") {
+        if (!auth.isHandleLoginEnabled()) {
+          sendJson(res, 403, {
+            error: "Sign in with Apple, Google, or Email to continue.",
+          });
+          return;
+        }
         const body = await readJsonBody(req);
         const result = auth.createOrSignIn({
           handle: typeof body.handle === "string" ? body.handle : "",
@@ -481,11 +540,11 @@ export function createApp(options?: CreateAppOptions) {
           dmPublicKeyHex: typeof body.dmPublicKeyHex === "string" ? body.dmPublicKeyHex : undefined,
         });
         if (!result.ok) {
-          sendJson(res, 400, { error: result.error });
+          sendJson(res, result.statusCode, { error: result.error });
           return;
         }
         profiles.ensureProfileForUser(result.user, body.acceptedTerms === true);
-        setSessionCookie(res, result.token);
+        setSessionCookie(res, result.token, req);
         sendJson(res, 201, {
           token: result.token,
           session: auth.toSessionView(result.user, result.billing),
@@ -514,7 +573,7 @@ export function createApp(options?: CreateAppOptions) {
           return;
         }
         profiles.ensureProfileForUser(result.user, body.acceptedTerms === true);
-        setSessionCookie(res, result.token);
+        setSessionCookie(res, result.token, req);
         sendJson(res, 201, {
           token: result.token,
           session: auth.toSessionView(result.user, result.billing),
@@ -525,7 +584,7 @@ export function createApp(options?: CreateAppOptions) {
 
       if (pathname === "/api/auth/logout" && method === "POST") {
         auth.revokeRequestSession(req);
-        clearSessionCookie(res);
+        clearSessionCookie(res, req);
         sendJson(res, 200, { ok: true });
         return;
       }

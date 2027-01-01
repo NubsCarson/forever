@@ -94,6 +94,7 @@ describe("Privy ES256 JWKS Auth, Fail-Closed Stripe Checkout, Solana Broadcast &
       assert.deepEqual(enabledCfg, {
         privyEnabled: true,
         privyAppId: appId,
+        handleLoginEnabled: false,
         billingEnabled: false,
         localBillingEnabled: false,
         broadcastEnabled: false,
@@ -103,6 +104,7 @@ describe("Privy ES256 JWKS Auth, Fail-Closed Stripe Checkout, Solana Broadcast &
       const disabledCfg = (await fetch(`${disabledBase}/api/auth/config`).then((r) => r.json())) as AuthConfigResponse;
       assert.equal(disabledCfg.privyEnabled, false);
       assert.equal(disabledCfg.privyAppId, null);
+      assert.equal(disabledCfg.handleLoginEnabled, true);
       assert.equal(disabledCfg.localBillingEnabled, false);
 
       // Disabled Privy endpoint fails closed with 503 and clean consumer error copy

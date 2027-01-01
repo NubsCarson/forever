@@ -39,9 +39,10 @@ export function AuthGateScreen({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const handleLoginAllowed = authConfig?.handleLoginEnabled !== false
   const privyAppId =
     authConfig?.privyEnabled && authConfig.privyAppId ? authConfig.privyAppId : null
-  const privyMode = Boolean(privyAppId) && !useHandleFlow
+  const privyMode = Boolean(privyAppId) && (!useHandleFlow || !handleLoginAllowed)
   const cleanHandle = sanitizeHandleInput(handleInput)
 
   const handleSubmit = async (event: FormEvent) => {
@@ -184,7 +185,7 @@ export function AuthGateScreen({
             </button>
           )}
 
-          {privyAppId && (
+          {privyAppId && handleLoginAllowed && (
             <button
               type="button"
               onClick={() => {

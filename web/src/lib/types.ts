@@ -90,7 +90,11 @@ export interface FeedPostView
 export type FeedPost = FeedPostView
 
 export interface AuthConfigResponse
-  extends Omit<SharedAuthConfigResponse, 'localBillingEnabled' | 'portalEnabled'> {
+  extends Omit<
+    SharedAuthConfigResponse,
+    'handleLoginEnabled' | 'localBillingEnabled' | 'portalEnabled'
+  > {
+  handleLoginEnabled?: boolean
   localBillingEnabled?: boolean
   portalEnabled?: boolean
 }

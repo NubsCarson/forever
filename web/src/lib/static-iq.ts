@@ -1319,6 +1319,7 @@ export function getStaticAuthConfig(): AuthConfigResponse {
   return {
     privyEnabled: false,
     privyAppId: null,
+    handleLoginEnabled: true,
     billingEnabled: false,
     localBillingEnabled: false,
     broadcastEnabled: false,

@@ -9,6 +9,7 @@ export type CreditPackId = "credits_5" | "credits_10" | "credits_25";
 export interface AuthConfigResponse {
   privyEnabled: boolean;
   privyAppId: string | null;
+  handleLoginEnabled: boolean;
   billingEnabled: boolean;
   localBillingEnabled: boolean;
   broadcastEnabled: boolean;

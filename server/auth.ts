@@ -97,15 +97,49 @@ export function extractSessionToken(req: IncomingMessage, url?: URL): string | n
   return null;
 }
 
-export function setSessionCookie(res: ServerResponse, token: string): void {
-  const cookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`;
+function isSecureRequest(req?: IncomingMessage): boolean {
+  if (!req) return false;
+  const forwardedProto = req.headers["x-forwarded-proto"];
+  if (typeof forwardedProto === "string") {
+    if (
+      forwardedProto
+        .split(",")
+        .some((part) => part.trim().toLowerCase() === "https")
+    ) {
+      return true;
+    }
+  } else if (Array.isArray(forwardedProto)) {
+    if (
+      forwardedProto.some((entry) =>
+        entry
+          .split(",")
+          .some((part) => part.trim().toLowerCase() === "https"),
+      )
+    ) {
+      return true;
+    }
+  }
+  return (req.socket as { encrypted?: boolean } | undefined)?.encrypted === true;
+}
+
+export function setSessionCookie(
+  res: ServerResponse,
+  token: string,
+  req?: IncomingMessage,
+): void {
+  const secureAttr = isSecureRequest(req) ? "; Secure" : "";
+  const cookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secureAttr}`;
   res.setHeader("Set-Cookie", cookie);
 }
 
-export function clearSessionCookie(res: ServerResponse): void {
+export function clearSessionCookie(
+  res: ServerResponse,
+  req?: IncomingMessage,
+): void {
+  const secureAttr = isSecureRequest(req) ? "; Secure" : "";
   res.setHeader(
     "Set-Cookie",
-    `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+    `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureAttr}`,
   );
 }
 
@@ -136,6 +170,7 @@ export class AuthService {
   private readonly explicitPrivyAppId?: string | null;
   private readonly explicitPrivyAppSecret?: string | null;
   private readonly explicitPrivyJwksUrl?: string | null;
+  private readonly explicitAllowHandleLogin?: boolean;
 
   constructor(
     steward: StewardPolicyEngine,
@@ -146,6 +181,7 @@ export class AuthService {
       privyAppId?: string | null;
       privyAppSecret?: string | null;
       privyJwksUrl?: string | null;
+      allowHandleLogin?: boolean;
     },
   ) {
     this.steward = steward;
@@ -159,6 +195,7 @@ export class AuthService {
     this.explicitPrivyAppId = options?.privyAppId;
     this.explicitPrivyAppSecret = options?.privyAppSecret;
     this.explicitPrivyJwksUrl = options?.privyJwksUrl;
+    this.explicitAllowHandleLogin = options?.allowHandleLogin;
     this.loadFromDisk();
   }
 
@@ -267,6 +304,16 @@ export class AuthService {
     return this.getPrivyAppId() !== null;
   }
 
+  public isHandleLoginEnabled(): boolean {
+    if (this.explicitAllowHandleLogin !== undefined) {
+      return this.explicitAllowHandleLogin;
+    }
+    if (!this.isPrivyEnabled()) {
+      return true;
+    }
+    return process.env.FOREVER_ALLOW_HANDLE_LOGIN === "true";
+  }
+
   private issueSession(user: UserRecord): {
     ok: true;
     token: string;
@@ -300,11 +347,12 @@ export class AuthService {
         session: AuthSessionView;
         billing: BillingUsageResponse;
       }
-    | { ok: false; error: string } {
+    | { ok: false; statusCode: number; error: string } {
     const handle = normalizeHandle(typeof req.handle === "string" ? req.handle : "");
     if (!handle) {
       return {
         ok: false,
+        statusCode: 400,
         error: "Choose a valid handle (2 to 24 letters, numbers, dots, underscores, or hyphens).",
       };
     }
@@ -312,6 +360,7 @@ export class AuthService {
     if (req.dmPublicKeyHex !== undefined && !isValidX25519PubHex(req.dmPublicKeyHex)) {
       return {
         ok: false,
+        statusCode: 400,
         error: "Invalid dmPublicKeyHex (expected 64-character hex X25519 public key).",
       };
     }
@@ -320,6 +369,14 @@ export class AuthService {
     const existingId = this.userIdByHandle.get(handle);
     if (existingId && this.usersById.has(existingId)) {
       user = this.usersById.get(existingId)!;
+      if (user.provider === "privy") {
+        return {
+          ok: false,
+          statusCode: 403,
+          error:
+            "This handle belongs to a verified account. Sign in with Apple, Google, or Email.",
+        };
+      }
       if (req.displayName && req.displayName.trim().length > 0) {
         user.displayName = req.displayName.trim().slice(0, 48);
       }
