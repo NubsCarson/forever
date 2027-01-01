@@ -877,7 +877,13 @@ export class BillingEngine {
       form.set("line_items[0][price_data][currency]", "usd");
       form.set("line_items[0][price_data][unit_amount]", String(Math.round(plan.priceMonthlyUsd * 100)));
       form.set("line_items[0][price_data][recurring][interval]", "month");
-      form.set("line_items[0][price_data][product_data][name]", `Forever - ${plan.name}`);
+      const checkoutProductName =
+        plan.id === "forever"
+          ? "Forever Starter"
+          : plan.name.startsWith("Forever")
+            ? plan.name
+            : `Forever ${plan.name}`;
+      form.set("line_items[0][price_data][product_data][name]", checkoutProductName);
       form.set("metadata[planId]", plan.id);
       form.set("subscription_data[metadata][userId]", userId);
       form.set("subscription_data[metadata][planId]", plan.id);

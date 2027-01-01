@@ -239,7 +239,7 @@ function PrivyAuthButtonInner({
           ? 'Signing in...'
           : !ready
             ? 'Loading sign-in...'
-            : 'Continue with Apple, Google, or Email'}
+            : 'Continue with Google, Email, or Passkey'}
       </span>
     </button>
   )
@@ -254,7 +254,7 @@ export default function PrivyAuthBridge({ appId, ...rest }: PrivyAuthBridgeProps
         landingHeader: 'Sign in to Forever',
         loginMessage: 'Permanent posts, media, and private chats.',
       },
-      loginMethods: ['apple', 'google', 'email', 'passkey'],
+      loginMethods: ['google', 'email', 'passkey'],
       embeddedWallets: {
         solana: {
           createOnLogin: 'users-without-wallets',

@@ -194,7 +194,7 @@ export function AuthGateScreen({
               }}
               className="mt-1 text-center text-[13px] font-medium text-[#71767b] transition-colors hover:text-[#e7e9ea]"
             >
-              {privyMode ? 'Continue with handle instead' : 'Use Apple, Google, or Email instead'}
+              {privyMode ? 'Continue with handle instead' : 'Use Google, Email, or Passkey instead'}
             </button>
           )}
         </form>
